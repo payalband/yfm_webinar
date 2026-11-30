@@ -374,6 +374,7 @@ const tabVideoShareBtn = getId('tabVideoShareBtn');
 const tabRecordingBtn = getId('tabRecordingBtn');
 const recordingTypeSelect = getId('recordingTypeSelect');
 const recordingScreenOption = getId('recordingScreenOption');
+const recordingFormatSelect = getId('recordingFormatSelect');
 const tabProfileBtn = getId('tabProfileBtn');
 const tabShortcutsBtn = getId('tabShortcutsBtn');
 const tabNetworkBtn = getId('tabNetworkBtn');
@@ -6851,6 +6852,23 @@ function setRecordStreamBtn() {
         recordingTypeSelect.value = 'camera';
         recordingScreenOption.disabled = true;
     }
+    if (recordingFormatSelect) {
+        const mp4Supported =
+            window.MediaRecorder &&
+            typeof MediaRecorder.isTypeSupported === 'function' &&
+            (MediaRecorder.isTypeSupported('video/mp4;codecs=avc1,mp4a.40.2') ||
+                MediaRecorder.isTypeSupported('video/mp4;codecs=avc1') ||
+                MediaRecorder.isTypeSupported('video/mp4;codecs=h264,aac') ||
+                MediaRecorder.isTypeSupported('video/mp4'));
+        if (!mp4Supported) {
+            const mp4Option = recordingFormatSelect.querySelector('option[value="mp4"]');
+            if (mp4Option) {
+                mp4Option.textContent = 'MP4 (Not supported in this browser)';
+                mp4Option.disabled = true;
+            }
+            recordingFormatSelect.value = 'webm';
+        }
+    }
     recordStreamBtn.addEventListener('click', (e) => {
         isStreamRecording ? stopStreamRecording() : startStreamRecording();
     });
@@ -10334,14 +10352,42 @@ function stopRecordingTimer() {
 
 /**
  * Get MediaRecorder MimeTypes
- * @returns {boolean} is mimeType supported by media recorder
+ * Prioritizes MP4 container with H.264/AAC for compatibility with PC / laptop media players.
+ * @param {string} [preferredFormat] - 'mp4' | 'webm'
+ * @returns {Array<string>} list of supported mimeTypes
  */
-function getSupportedMimeTypes() {
-    const possibleTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/mp4'];
+function getSupportedMimeTypes(preferredFormat) {
+    const format =
+        preferredFormat ||
+        (recordingFormatSelect && recordingFormatSelect.value ? recordingFormatSelect.value : 'mp4');
+
+    const mp4Types = [
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4;codecs=avc1',
+        'video/mp4;codecs=h264,aac',
+        'video/mp4;codecs=h264',
+        'video/mp4',
+    ];
+    const webmTypes = [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+    ];
+
+    const possibleTypes =
+        format === 'webm' ? [...webmTypes, ...mp4Types] : [...mp4Types, ...webmTypes];
+
     console.log('POSSIBLE CODECS', possibleTypes);
-    return possibleTypes.filter((mimeType) => {
-        return MediaRecorder.isTypeSupported(mimeType);
+    const supported = possibleTypes.filter((mimeType) => {
+        try {
+            return MediaRecorder.isTypeSupported(mimeType);
+        } catch (e) {
+            return false;
+        }
     });
+
+    console.log('SUPPORTED CODECS', supported);
+    return supported.length > 0 ? supported : (format === 'webm' ? ['video/webm'] : ['video/mp4', 'video/webm']);
 }
 
 /**
@@ -10356,9 +10402,9 @@ function startStreamRecording() {
     // Get supported MIME types and set options
     const supportedMimeTypes = getSupportedMimeTypes();
     console.log('MediaRecorder supported options', supportedMimeTypes);
-    const options = { mimeType: supportedMimeTypes[0] };
+    const options = supportedMimeTypes.length > 0 && supportedMimeTypes[0] ? { mimeType: supportedMimeTypes[0] } : {};
 
-    recCodecs = supportedMimeTypes[0];
+    recCodecs = options.mimeType || 'default';
 
     try {
         audioRecorder = new MixedAudioRecorder();
@@ -10415,7 +10461,12 @@ function startMobileRecording(options, audioMixerTracks) {
         console.log('New Cam Media Stream tracks  --->', recCamStream.getTracks());
 
         // Create a MediaRecorder instance with the combined stream and specified options
-        mediaRecorder = new MediaRecorder(recCamStream, options);
+        try {
+            mediaRecorder = new MediaRecorder(recCamStream, options);
+        } catch (recErr) {
+            console.warn('Failed to create MediaRecorder with options', options, recErr);
+            mediaRecorder = new MediaRecorder(recCamStream);
+        }
         console.log('Created MediaRecorder', mediaRecorder, 'with options', options);
 
         // Call a function to handle the MediaRecorder
@@ -10484,7 +10535,12 @@ function startDesktopRecording(options, audioMixerTracks) {
             console.log('New Screen/Window Media Stream tracks  --->', recScreenStream.getTracks());
 
             // Create a MediaRecorder instance with the combined stream and specified options
-            mediaRecorder = new MediaRecorder(recScreenStream, options);
+            try {
+                mediaRecorder = new MediaRecorder(recScreenStream, options);
+            } catch (recErr) {
+                console.warn('Failed to create MediaRecorder with options', options, recErr);
+                mediaRecorder = new MediaRecorder(recScreenStream);
+            }
             console.log('Created MediaRecorder', mediaRecorder, 'with options', options);
 
             // Set a flag to indicate that screen recording is active
@@ -10725,8 +10781,13 @@ async function downloadRecordedStream() {
             return;
         }
 
-        const type = recordedBlobs[0].type.includes('mp4') ? 'mp4' : 'webm';
-        const rawBlob = new Blob(recordedBlobs, { type: 'video/' + type });
+        const recMime =
+            (recordedBlobs[0] && recordedBlobs[0].type) ||
+            (mediaRecorder && mediaRecorder.mimeType) ||
+            recCodecs ||
+            '';
+        const type = recMime.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+        const rawBlob = new Blob(recordedBlobs, { type: recMime || ('video/' + type) });
         const recFileName = getDataTimeString() + '-REC.' + type;
         const currentDevice = isMobileDevice ? 'MOBILE' : 'PC';
         const blobFileSize = bytesToSize(rawBlob.size);
