@@ -212,6 +212,7 @@ if (lastRoomContainer && lastRoom && lastRoomName) {
 const genRoomButton = document.getElementById('genRoomButton');
 const joinRoomButton = document.getElementById('joinRoomButton');
 const customizeRoomButton = document.getElementById('customizeRoomButton');
+const scheduleMeetingButton = document.getElementById('scheduleMeetingButton');
 const adultCnt = document.getElementById('adultCnt');
 
 if (genRoomButton) {
@@ -235,6 +236,12 @@ if (joinRoomButton) {
 if (customizeRoomButton) {
     customizeRoomButton.onclick = (e) => {
         window.location.href = '/customizeRoom';
+    };
+}
+
+if (scheduleMeetingButton) {
+    scheduleMeetingButton.onclick = (e) => {
+        window.location.href = '/schedule';
     };
 }
 
@@ -303,3 +310,19 @@ console.log('Allow Camera or Audio', {
     message: message,
 });
 if (showMessage) showMessage.innerHTML = message;
+
+const logoutButton = document.getElementById('logoutButton');
+if (logoutButton) {
+    fetch('/auth/status')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+            if (data && data.protected && data.authenticated) {
+                logoutButton.style.display = 'inline-flex';
+            }
+        })
+        .catch(() => {});
+
+    logoutButton.addEventListener('click', () => {
+        window.sessionStorage.removeItem('peer_token');
+    });
+}

@@ -117,6 +117,36 @@
     margin-right: 6px;
 }
 
+/* Scheduled meeting info box */
+.waiting-schedule-box {
+    background: rgba(124, 53, 202, 0.14);
+    border: 1px solid rgba(124, 53, 202, 0.35);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin: 0 0 20px;
+}
+.waiting-schedule-title {
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
+.waiting-schedule-time {
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+}
+.waiting-countdown {
+    margin-top: 8px;
+    font-size: 20px;
+    font-weight: 700;
+    color: #c4b5fd;
+    font-variant-numeric: tabular-nums;
+}
+
 /* Elapsed */
 .waiting-elapsed {
     color: rgba(255, 255, 255, 0.35);

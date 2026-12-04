@@ -1,321 +1,227 @@
-/* The login page has no header content, so do not reserve space for it. */
-.site-header {
-    display: none;
+/* YFM Webinar Light Glassmorphism Login Theme */
+
+.body-wrap {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
 }
 
-.site-header + .site-content .section:first-of-type {
-    padding-top: 0;
-}
-
-.site-content.mt-32 {
-    margin-top: 0;
-}
-
-/* Login Card */
-.login-card {
-    max-width: 460px;
-    margin: 0 auto;
-    padding: 48px 36px 40px;
-    background:
-        radial-gradient(900px circle at 20% 15%, rgba(70, 120, 249, 0.12) 0%, rgba(70, 120, 249, 0) 55%),
-        radial-gradient(700px circle at 80% 85%, rgba(70, 120, 249, 0.08) 0%, rgba(70, 120, 249, 0) 52%),
-        linear-gradient(135deg, rgba(0, 0, 0, 0.95) 60%, rgba(70, 120, 249, 0.15) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 16px;
-    box-shadow:
-        0 12px 40px rgba(0, 0, 0, 0.5),
-        inset 0 1px 0 rgba(255, 255, 255, 0.04);
-    text-align: center;
-}
-
-/* Join Room Section hidden by default */
-#joinRoomForm {
-    display: none;
-}
-
-/* Ensure joinRoomForm is fully visible (not affected by ScrollReveal) */
-#joinRoomForm.login-card {
-    opacity: 1 !important;
-    transform: none !important;
-    visibility: visible !important;
-    background:
-        radial-gradient(900px circle at 20% 15%, rgba(70, 120, 249, 0.12) 0%, rgba(70, 120, 249, 0) 55%),
-        radial-gradient(700px circle at 80% 85%, rgba(70, 120, 249, 0.08) 0%, rgba(70, 120, 249, 0) 52%),
-        linear-gradient(135deg, #000 60%, rgba(70, 120, 249, 0.15) 100%);
-    background-color: #000;
-}
-
-/* Icon */
-.login-icon {
-    width: 64px;
-    height: 64px;
-    margin: 0 auto 24px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, rgba(70, 120, 249, 0.2), rgba(70, 120, 249, 0.05));
-    border: 1px solid rgba(70, 120, 249, 0.25);
+.site-content {
+    flex: 1 0 auto;
     display: flex;
     align-items: center;
     justify-content: center;
 }
+
+.login-section {
+    width: 100%;
+    padding: clamp(120px, 16vh, 180px) 0 48px;
+}
+
+#loginForm,
+.login-card {
+    max-width: 440px;
+    margin: 0 auto;
+    padding: 44px 38px 38px;
+    background: rgba(255, 255, 255, 0.85) !important;
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.95) !important;
+    border-radius: 20px !important;
+    box-shadow:
+        0 25px 60px -15px rgba(28, 14, 46, 0.12),
+        0 10px 25px -5px rgba(0, 0, 0, 0.05),
+        0 0 0 1px rgba(124, 53, 202, 0.08) !important;
+    text-align: center;
+    transition:
+        box-shadow 0.25s ease,
+        border-color 0.25s ease;
+}
+
+#loginForm:hover,
+#loginForm:focus-within,
+.login-card:hover,
+.login-card:focus-within {
+    border-color: rgba(124, 53, 202, 0.28) !important;
+    box-shadow:
+        0 28px 65px -15px rgba(124, 53, 202, 0.16),
+        0 12px 28px -5px rgba(0, 0, 0, 0.06),
+        0 0 0 1px rgba(124, 53, 202, 0.16) !important;
+}
+
+/* Lock badge */
+.login-icon {
+    width: 60px;
+    height: 60px;
+    margin: 0 auto 20px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, rgba(124, 53, 202, 0.14), rgba(144, 56, 232, 0.06));
+    border: 1px solid rgba(124, 53, 202, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
 .login-icon i {
-    font-size: 24px;
-    color: #4678f9;
+    font-size: 22px;
+    color: #7c35ca;
 }
 
-/* Title */
+/* Title & Subtitle */
 .login-title {
-    font-size: 24px;
-    font-weight: 600;
-    color: #f9faff;
+    font-size: 26px;
+    font-weight: 700;
+    color: #1e1b4b;
     margin: 0 0 8px;
+    letter-spacing: -0.02em;
 }
 
-/* Description */
 .login-description {
     font-size: 15px;
-    color: rgba(255, 255, 255, 0.65);
-    line-height: 1.7;
-    margin-bottom: 32px;
-    max-width: 400px;
+    color: #64748b;
+    line-height: 1.55;
+    margin: 0 auto 28px;
+    max-width: 340px;
 }
 
-/* Form inputs inside card */
-.login-card .form-input {
-    background-color: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: #f9faff;
-    border-radius: 8px !important;
-    padding: 12px 16px;
-    height: 48px;
-    font-size: 15px;
-    transition:
-        border-color 0.2s ease,
-        background-color 0.2s ease;
-}
-.login-card .form-input:hover {
-    border-color: rgba(70, 120, 249, 0.4);
-    background-color: rgba(255, 255, 255, 0.08);
-}
-.login-card .form-input:focus {
-    border-color: #4678f9;
-    background-color: rgba(255, 255, 255, 0.08);
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(70, 120, 249, 0.15);
-}
-.login-card .form-input::placeholder {
-    color: #6b7a85;
-}
-
-/* Input group with icon */
+/* Input group */
 .login-input-group {
     position: relative;
     margin-bottom: 16px;
 }
+
 .login-input-group i:not(.toggle-password) {
     position: absolute;
-    left: 14px;
+    left: 15px;
     top: 50%;
     transform: translateY(-50%);
-    color: #6b7a85;
+    color: #94a3b8;
     font-size: 14px;
     pointer-events: none;
     transition: color 0.2s ease;
-}
-.login-input-group .form-input {
-    padding-left: 42px;
-}
-.login-input-group:focus-within i:not(.toggle-password) {
-    color: #4678f9;
+    z-index: 2;
 }
 
-/* Toggle password visibility */
+.login-card .form-input {
+    width: 100%;
+    height: 50px;
+    padding: 12px 16px 12px 42px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #1e293b !important;
+    background: #ffffff !important;
+    border: 1.5px solid #dcdfe8 !important;
+    border-radius: 12px !important;
+    box-shadow:
+        0 2px 6px rgba(0, 0, 0, 0.03),
+        inset 0 1px 2px rgba(0, 0, 0, 0.02);
+    transition:
+        border-color 0.2s ease,
+        box-shadow 0.2s ease;
+}
+
+.login-card .form-input::placeholder {
+    color: #94a3b8;
+    font-weight: 400;
+}
+
+.login-card .form-input:hover {
+    border-color: rgba(124, 53, 202, 0.45) !important;
+}
+
+.login-card .form-input:focus {
+    border-color: #7c35ca !important;
+    outline: none;
+    box-shadow:
+        0 0 0 4px rgba(124, 53, 202, 0.14),
+        0 2px 6px rgba(0, 0, 0, 0.04) !important;
+}
+
+.login-input-group:focus-within i:not(.toggle-password) {
+    color: #7c35ca;
+}
+
 .login-input-group .toggle-password {
     position: absolute;
-    right: 14px;
-    left: auto;
+    right: 15px;
     top: 50%;
     transform: translateY(-50%);
-    color: #6b7a85;
+    color: #94a3b8;
     font-size: 14px;
     cursor: pointer;
-    pointer-events: all;
     z-index: 2;
     transition: color 0.2s ease;
 }
-.toggle-password:hover {
-    color: #4678f9;
+
+.login-input-group .toggle-password:hover {
+    color: #7c35ca;
 }
+
 .login-input-group .form-input:has(~ .toggle-password) {
     padding-right: 42px;
 }
 
-/* Login button */
-.login-card .login-btn {
-    width: 100%;
-    padding: 12px 24px;
-    font-size: 15px;
-    font-weight: 600;
-    color: #f9faff;
-    background: linear-gradient(135deg, #4678f9 0%, #376df9 100%);
-    border: none;
-    border-radius: 8px;
-    cursor: pointer;
-    transition:
-        transform 0.12s ease,
-        box-shadow 0.2s ease,
-        filter 0.2s ease;
-    box-shadow: 0 4px 15px rgba(70, 120, 249, 0.3);
-    margin-top: 8px;
-}
-.login-card .login-btn:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(70, 120, 249, 0.4);
-    filter: brightness(1.05);
-}
-.login-card .login-btn:active {
-    transform: translateY(0);
-}
-
-/* Divider */
-.login-divider {
-    border: none;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    margin: 24px 0 20px;
-}
-
-/* Join room section inside card */
-.login-card .join-room-title {
-    font-size: 22px;
-    font-weight: 600;
-    color: #f9faff;
-    margin: 0 0 24px;
-    line-height: 1.4;
-}
-
-/* Icon success variant */
-.login-icon-success {
-    background: linear-gradient(135deg, rgba(46, 206, 137, 0.2), rgba(46, 206, 137, 0.05)) !important;
-    border-color: rgba(46, 206, 137, 0.25) !important;
-}
-.login-icon-success i {
-    color: #2ece89 !important;
-}
-
-/* Room input row: input + random button side by side */
-.room-input-row {
-    display: flex;
-    gap: 8px;
-    align-items: stretch;
-    margin-bottom: 16px;
-}
-.room-input-row .login-input-group {
-    flex: 1;
-    margin-bottom: 0;
-}
-
-.login-card .random-room-btn {
-    padding: 0 14px;
-    font-size: 16px;
-    color: #f9faff;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
-    cursor: pointer;
-    flex-shrink: 0;
-    transition:
-        border-color 0.2s ease,
-        background-color 0.2s ease;
-}
-.login-card .random-room-btn:hover {
-    border-color: rgba(70, 120, 249, 0.4);
-    background-color: rgba(255, 255, 255, 0.1);
-}
-
-.login-card .share-room-btn {
-    padding: 0 14px;
-    font-size: 16px;
-    color: #f9faff;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
-    cursor: pointer;
-    flex-shrink: 0;
-    transition:
-        border-color 0.2s ease,
-        background-color 0.2s ease;
-}
-.login-card .share-room-btn:hover {
-    border-color: rgba(70, 120, 249, 0.4);
-    background-color: rgba(255, 255, 255, 0.1);
-}
-
-.login-card .join-room-btn {
-    width: 100%;
-    padding: 12px 24px;
-    font-size: 15px;
-    font-weight: 600;
-    color: #f9faff;
-    background: linear-gradient(135deg, #4678f9 0%, #376df9 100%);
-    border: none;
-    border-radius: 8px;
-    cursor: pointer;
-    transition:
-        transform 0.12s ease,
-        box-shadow 0.2s ease,
-        filter 0.2s ease;
-    box-shadow: 0 4px 15px rgba(70, 120, 249, 0.3);
-}
-.login-card .join-room-btn:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(70, 120, 249, 0.4);
-    filter: brightness(1.05);
-}
-
-/* Layout */
-@media (min-width: 641px) {
-    .hero .split-wrap .split-item {
-        min-height: 492px;
-    }
-}
-
-/* Input error highlight */
+/* Error states */
 .form-input.input-error {
-    border-color: #f5365c !important;
-    box-shadow: 0 0 0 3px rgba(245, 54, 92, 0.18) !important;
+    border-color: #e11d48 !important;
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.14) !important;
 }
 
-/* Inline login error message */
 .login-error {
-    color: #f5365c;
+    color: #be123c;
+    background: rgba(254, 226, 226, 0.85);
+    border: 1px solid rgba(225, 29, 72, 0.22);
+    border-radius: 10px;
     font-size: 13px;
-    margin: 0 0 8px;
+    font-weight: 500;
+    padding: 9px 12px;
+    margin: 4px 0 14px;
     text-align: center;
 }
 
-/* Select inputs */
-.login-input-group select.form-input {
-    appearance: none;
-    -webkit-appearance: none;
-    background: rgba(255, 255, 255, 0.06)
-        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23ffffff50' d='M6 8L1 3h10z'/%3E%3C/svg%3E")
-        no-repeat right 4px center;
-    padding-right: 24px;
+/* Primary purple Login button */
+.login-card .login-btn {
+    width: 100%;
+    height: 50px;
+    padding: 12px 24px;
+    margin-top: 6px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: #ffffff;
+    background: linear-gradient(135deg, #7c35ca 0%, #9038e8 100%);
+    border: none;
+    border-radius: 12px;
     cursor: pointer;
-    color: #fff;
+    box-shadow: 0 10px 24px rgba(124, 53, 202, 0.35);
     transition:
-        border-color 0.2s ease,
-        background-color 0.2s ease,
-        box-shadow 0.2s ease;
+        transform 0.18s ease,
+        box-shadow 0.22s ease,
+        background 0.22s ease;
 }
-.login-input-group select.form-input:hover {
-    border-color: rgba(70, 120, 249, 0.4);
+
+.login-card .login-btn:hover:not(:disabled) {
+    background: linear-gradient(135deg, #6922b8 0%, #7c35ca 100%);
+    box-shadow: 0 12px 28px rgba(124, 53, 202, 0.48);
+    transform: translateY(-1px);
 }
-.login-input-group select.form-input:focus {
-    border-color: #4678f9;
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(70, 120, 249, 0.15);
+
+.login-card .login-btn:active:not(:disabled) {
+    transform: translateY(0);
 }
-.login-input-group select.form-input option {
-    background: #1a1a2e;
-    color: #fff;
+
+.login-card .login-btn:disabled {
+    opacity: 0.72;
+    cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+    .login-section {
+        padding: 100px 0 32px;
+    }
+
+    #loginForm,
+    .login-card {
+        padding: 34px 22px 28px;
+    }
 }

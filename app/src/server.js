@@ -61,6 +61,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const path = require('path');
+const crypto = require('crypto');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
 const app = express();
@@ -71,6 +72,7 @@ const MattermostController = require('./mattermost');
 const Validate = require('./validate');
 const HtmlInjector = require('./htmlInjector');
 const Host = require('./host');
+const { ScheduledMeetingsStore } = require('./scheduledMeetings');
 const Logs = require('./logs');
 const { applyEmbedHeaders, embedAllowedOrigins, embedCsp } = require('./middleware/embedHeaders');
 const log = new Logs('server');
@@ -382,6 +384,7 @@ const views = {
     privacy: path.join(__dirname, '../../', 'public/views/privacy.html'),
     activeRooms: path.join(__dirname, '../../', 'public/views/activeRooms.html'),
     customizeRoom: path.join(__dirname, '../../', 'public/views/customizeRoom.html'),
+    schedule: path.join(__dirname, '../../', 'public/views/schedule.html'),
     stunTurn: path.join(__dirname, '../../', 'public/views/testStunTurn.html'),
     waitingRoom: path.join(__dirname, '../../', 'public/views/waitingRoom.html'),
 };
@@ -397,9 +400,11 @@ const filesPath = [
     views.login,
     views.activeRooms,
     views.customizeRoom,
+    views.schedule,
     views.waitingRoom,
 ];
 const htmlInjector = new HtmlInjector(filesPath, config.brand || null);
+const scheduledMeetings = new ScheduledMeetingsStore();
 
 const channels = {}; // collect channels
 const sockets = {}; // collect sockets
@@ -407,6 +412,7 @@ const peers = {}; // collect peers info grp by channels
 const presenters = {}; // collect presenters grp by channels
 const wbLocks = {}; // server-authoritative whiteboard lock state grp by channels
 const wbParticipantNames = {}; // presenter-controlled whiteboard participant attribution state grp by channels
+const roomMediaPermissions = {}; // server-authoritative default mic/cam permissions grp by channels
 const videoTextAnnotations = {}; // persistent screen text annotation state grp by channels
 const videoDrawingAnnotations = {}; // persistent screen drawing annotation state grp by channels
 
@@ -451,6 +457,11 @@ const staticOptions = {
         // Add other headers if needed...
     },
 };
+
+// Block direct static access to raw HTML templates under /views
+app.use(['/views', '/mattermost/views'], (req, res) => {
+    return res.redirect('/');
+});
 
 // Serve static files from root (/)
 app.use(express.static(dir.public, staticOptions));
@@ -587,6 +598,7 @@ app.get('/auth/callback', (req, res, next) => {
 
 // Logout Route
 app.get('/logout', (req, res) => {
+    clearAuthCookie(res);
     if (OIDC.enabled) {
         //
         if (hostCfg.protected) {
@@ -602,39 +614,178 @@ app.get('/logout', (req, res) => {
             });
         }
         req.logout(); // Logout user
+    } else if (hostCfg.protected) {
+        const ip = authHost.getIP(req);
+        if (ip && authHost.isAuthorizedIP(ip)) {
+            authHost.deleteIP(ip);
+        }
+        hostCfg.authenticated = false;
+        return res.redirect('/login');
     }
     res.redirect('/'); // Redirect to the home page after logout
 });
 
+// Auth status endpoint for client UI
+app.get('/auth/status', async (req, res) => {
+    const authenticated = hostCfg.protected ? await isAuthenticatedRequest(req) : true;
+    res.status(200).json({
+        protected: Boolean(hostCfg.protected),
+        authenticated: Boolean(authenticated),
+    });
+});
+
 // main page
-app.get('/', OIDCAuth, (req, res) => {
-    if (!OIDC.enabled && hostCfg.protected) {
-        hostCfg.authenticated = false;
-        res.redirect('/login');
-    } else {
-        return htmlInjector.injectHtml(views.landing, res);
+app.get('/', OIDCAuth, async (req, res) => {
+    if (!OIDC.enabled && hostCfg.protected && !(await isAuthenticatedRequest(req))) {
+        return res.redirect('/login');
     }
+    return htmlInjector.injectHtml(views.landing, res);
 });
 
 // set new room name and join
-app.get('/newcall', OIDCAuth, (req, res) => {
-    if (!OIDC.enabled && hostCfg.protected) {
-        hostCfg.authenticated = false;
-        res.redirect('/login');
-    } else {
-        htmlInjector.injectHtml(views.newCall, res);
+app.get('/newcall', OIDCAuth, async (req, res) => {
+    if (!OIDC.enabled && hostCfg.protected && !(await isAuthenticatedRequest(req))) {
+        return res.redirect('/login?redirect=' + encodeURIComponent('/newcall'));
     }
+    return htmlInjector.injectHtml(views.newCall, res);
 });
 
 // Get Active rooms
-app.get('/activeRooms', OIDCAuth, (req, res) => {
-    htmlInjector.injectHtml(views.activeRooms, res);
+app.get('/activeRooms', OIDCAuth, async (req, res) => {
+    if (!OIDC.enabled && hostCfg.protected && !(await isAuthenticatedRequest(req))) {
+        return res.redirect('/login?redirect=' + encodeURIComponent('/activeRooms'));
+    }
+    return htmlInjector.injectHtml(views.activeRooms, res);
 });
 
 // Get Custom room
-app.get('/customizeRoom', OIDCAuth, (req, res) => {
-    htmlInjector.injectHtml(views.customizeRoom, res);
+app.get('/customizeRoom', OIDCAuth, async (req, res) => {
+    if (!OIDC.enabled && hostCfg.protected && !(await isAuthenticatedRequest(req))) {
+        return res.redirect('/login?redirect=' + encodeURIComponent('/customizeRoom'));
+    }
+    return htmlInjector.injectHtml(views.customizeRoom, res);
 });
+
+// Schedule Meeting page
+app.get('/schedule', OIDCAuth, async (req, res) => {
+    if (!OIDC.enabled && hostCfg.protected && !(await isAuthenticatedRequest(req))) {
+        return res.redirect('/login?redirect=' + encodeURIComponent('/schedule'));
+    }
+    return htmlInjector.injectHtml(views.schedule, res);
+});
+
+// Short link redirect for scheduled meetings
+app.get('/m/:shortCode', (req, res) => {
+    const { shortCode } = checkXSS(req.params);
+    const meeting = scheduledMeetings.getByShortCode(shortCode);
+    if (!meeting) {
+        return res.status(404).sendFile(views.notFound);
+    }
+    const queryIndex = req.originalUrl.indexOf('?');
+    const querySuffix = queryIndex !== -1 ? req.originalUrl.slice(queryIndex) : '';
+    return res.redirect(`/join/${encodeURIComponent(meeting.roomId)}${querySuffix}`);
+});
+
+// Public schedule status metadata for waiting room
+app.get('/api/schedule/public/:roomId', (req, res) => {
+    const { roomId } = checkXSS(req.params);
+    if (!roomId || !Validate.isValidRoomName(roomId)) {
+        return res.status(400).json({ scheduled: false });
+    }
+    const meeting = scheduledMeetings.getByRoomId(roomId);
+    if (!meeting) {
+        return res.status(200).json({ scheduled: false, serverNowMs: Date.now() });
+    }
+    return res.status(200).json(scheduledMeetings.toPublicMetadata(meeting));
+});
+
+// List scheduled meetings
+app.get('/api/schedule', async (req, res) => {
+    const identity = await getAuthenticatedIdentity(req);
+    if ((OIDC.enabled || hostCfg.protected) && !identity.authenticated) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const baseUrl = getRequestOrigin(req);
+    const nowMs = Date.now();
+    const list = scheduledMeetings
+        .list({ createdBy: identity.authenticated && identity.username ? identity.username : null })
+        .map((meeting) => {
+            const shortUrl = `${baseUrl}/m/${meeting.shortCode}`;
+            const directUrl = `${baseUrl}/join/${encodeURIComponent(meeting.roomId)}`;
+            const hostStartUrl = hostCfg.protected
+                ? shortUrl
+                : `${shortUrl}?hostKey=${encodeURIComponent(meeting.hostSecret)}`;
+            return {
+                ...scheduledMeetings.toPublicMetadata(meeting, nowMs),
+                id: meeting.id,
+                createdAt: meeting.createdAt,
+                createdBy: meeting.createdBy,
+                shortUrl,
+                directUrl,
+                hostStartUrl,
+                invitationMessage: scheduledMeetings.buildInvitationMessage(meeting, shortUrl),
+                isActive: Object.prototype.hasOwnProperty.call(peers, meeting.roomId),
+            };
+        });
+    return res.status(200).json({ meetings: list, serverNowMs: nowMs });
+});
+
+// Create a scheduled meeting
+app.post('/api/schedule', async (req, res) => {
+    const identity = await getAuthenticatedIdentity(req);
+    if ((OIDC.enabled || hostCfg.protected) && !identity.authenticated) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const meeting = scheduledMeetings.create({
+            ...body,
+            createdBy: identity.username || null,
+        });
+        setHostKeyCookie(res, req, meeting.roomId, meeting.hostSecret);
+        const baseUrl = getRequestOrigin(req);
+        const shortUrl = `${baseUrl}/m/${meeting.shortCode}`;
+        const directUrl = `${baseUrl}/join/${encodeURIComponent(meeting.roomId)}`;
+        const hostStartUrl = hostCfg.protected
+            ? shortUrl
+            : `${shortUrl}?hostKey=${encodeURIComponent(meeting.hostSecret)}`;
+        const invitationMessage = scheduledMeetings.buildInvitationMessage(meeting, shortUrl);
+        return res.status(201).json({
+            meeting: {
+                ...scheduledMeetings.toPublicMetadata(meeting),
+                id: meeting.id,
+                createdAt: meeting.createdAt,
+                createdBy: meeting.createdBy,
+            },
+            shortUrl,
+            directUrl,
+            hostStartUrl,
+            invitationMessage,
+        });
+    } catch (err) {
+        return res.status(400).json({ error: err.message || 'Unable to schedule meeting.' });
+    }
+});
+
+// Delete a scheduled meeting (supports both DELETE and POST for strict CORS proxies)
+async function handleDeleteScheduledMeeting(req, res) {
+    const identity = await getAuthenticatedIdentity(req);
+    if ((OIDC.enabled || hostCfg.protected) && !identity.authenticated) {
+        return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const { id } = checkXSS(req.params);
+    const meeting = scheduledMeetings.getById(id);
+    if (!meeting) {
+        return res.status(404).json({ error: 'Scheduled meeting not found.' });
+    }
+    if (meeting.createdBy && identity.username && meeting.createdBy !== identity.username) {
+        return res.status(403).json({ error: 'Forbidden' });
+    }
+    scheduledMeetings.delete(id);
+    return res.status(200).json({ success: true });
+}
+app.delete('/api/schedule/:id', handleDeleteScheduledMeeting);
+app.post('/api/schedule/:id/delete', handleDeleteScheduledMeeting);
 
 // Get stats endpoint
 app.get('/stats', (req, res) => {
@@ -661,10 +812,33 @@ app.get(['/icetest'], (req, res) => {
 });
 
 // Check if room active (exists)
-app.post('/isRoomActive', (req, res) => {
+app.post('/isRoomActive', async (req, res) => {
     const { roomId } = checkXSS(req.body);
+    if (!roomId) {
+        return res.status(400).json({ message: 'Unauthorized' });
+    }
 
-    if (roomId && (hostCfg.protected || hostCfg.user_auth || OIDC.enabled)) {
+    const scheduledMeeting = scheduledMeetings.getByRoomId(roomId);
+    if (scheduledMeeting) {
+        const nowMs = Date.now();
+        const beforeStartTime = scheduledMeetings.isBeforeStartTime(scheduledMeeting, nowMs);
+        const isHost = await isScheduledMeetingHost(req, scheduledMeeting);
+        const publicMeta = scheduledMeetings.toPublicMetadata(scheduledMeeting, nowMs);
+
+        if (beforeStartTime && !isHost) {
+            return res.status(200).json({ message: false, ...publicMeta });
+        }
+
+        if (hostCfg.protected || hostCfg.user_auth || OIDC.enabled) {
+            const roomActive = Object.prototype.hasOwnProperty.call(peers, roomId);
+            if (roomActive) log.debug('isRoomActive', { roomId, roomActive });
+            return res.status(200).json({ message: roomActive, ...publicMeta });
+        }
+
+        return res.status(200).json({ message: true, ...publicMeta });
+    }
+
+    if (hostCfg.protected || hostCfg.user_auth || OIDC.enabled) {
         const roomActive = Object.prototype.hasOwnProperty.call(peers, roomId);
         if (roomActive) log.debug('isRoomActive', { roomId, roomActive });
         res.status(200).json({ message: roomActive });
@@ -704,7 +878,18 @@ app.get('/join/', async (req, res) => {
             });
         }
 
-        const allowRoomAccess = isAllowedRoomAccess('/join/params', req, hostCfg, peers, room);
+        const scheduledMeeting = scheduledMeetings.getByRoomId(room);
+        if (scheduledMeeting) {
+            const isHost = await isScheduledMeetingHost(req, scheduledMeeting);
+            if (isHost && req.query?.hostKey) {
+                setHostKeyCookie(res, req, room, scheduledMeeting.hostSecret);
+            }
+            if (scheduledMeetings.isBeforeStartTime(scheduledMeeting) && !isHost) {
+                return res.redirect(`/join/${encodeURIComponent(room)}`);
+            }
+        }
+
+        const allowRoomAccess = await isAllowedRoomAccess('/join/params', req, hostCfg, peers, room);
 
         if (!allowRoomAccess && !token) {
             return res.status(401).json({ message: 'Direct Room Join Unauthorized' });
@@ -743,6 +928,7 @@ app.get('/join/', async (req, res) => {
         }
 
         const OIDCUserAuthenticated = OIDC.enabled && req.oidc.isAuthenticated();
+        const requestHostAuthenticated = hostCfg.protected && (await isAuthenticatedRequest(req));
 
         // Peer valid going to auth as host
         if ((hostCfg.protected && isPeerValid && isPeerPresenter && !hostCfg.authenticated) || OIDCUserAuthenticated) {
@@ -757,7 +943,7 @@ app.get('/join/', async (req, res) => {
         }
 
         // Check if peer authenticated or valid
-        if (room && (hostCfg.authenticated || isPeerValid)) {
+        if (room && (!hostCfg.protected || requestHostAuthenticated || OIDCUserAuthenticated || isPeerValid)) {
             // only room mandatory
             return htmlInjector.injectHtml(views.client, res);
         } else {
@@ -767,7 +953,7 @@ app.get('/join/', async (req, res) => {
 });
 
 // Join Room by id
-app.get('/join/:roomId', function (req, res) {
+app.get('/join/:roomId', async function (req, res) {
     //
     const { roomId } = req.params;
 
@@ -781,7 +967,18 @@ app.get('/join/:roomId', function (req, res) {
         return res.redirect('/');
     }
 
-    const allowRoomAccess = isAllowedRoomAccess('/join/:roomId', req, hostCfg, peers, roomId);
+    const scheduledMeeting = scheduledMeetings.getByRoomId(roomId);
+    if (scheduledMeeting) {
+        const isHost = await isScheduledMeetingHost(req, scheduledMeeting);
+        if (isHost && req.query?.hostKey) {
+            setHostKeyCookie(res, req, roomId, scheduledMeeting.hostSecret);
+        }
+        if (scheduledMeetings.isBeforeStartTime(scheduledMeeting) && !isHost) {
+            return htmlInjector.injectHtml(views.waitingRoom, res);
+        }
+    }
+
+    const allowRoomAccess = await isAllowedRoomAccess('/join/:roomId', req, hostCfg, peers, roomId);
 
     if (allowRoomAccess) {
         htmlInjector.injectHtml(views.client, res);
@@ -799,21 +996,22 @@ app.get('/join/\\*', function (req, res) {
 });
 
 // Login
-app.get(['/login'], (req, res) => {
+app.get(['/login'], async (req, res) => {
     if (hostCfg.protected || hostCfg.user_auth) {
+        if (!OIDC.enabled && hostCfg.protected && !req.query.room && (await isAuthenticatedRequest(req))) {
+            return res.redirect(getSafeRedirectTarget(req.query.redirect));
+        }
         return htmlInjector.injectHtml(views.login, res);
     }
     res.redirect('/');
 });
 
 // Logged
-app.get('/logged', (req, res) => {
+app.get('/logged', async (req, res) => {
     if (!OIDC.enabled && hostCfg.protected) {
-        const ip = getIP(req);
-        if (allowedIP(ip)) {
-            res.redirect('/');
+        if (await isAuthenticatedRequest(req)) {
+            res.redirect(getSafeRedirectTarget(req.query.redirect));
         } else {
-            hostCfg.authenticated = false;
             res.redirect('/login');
         }
     } else {
@@ -827,13 +1025,13 @@ app.get('/logged', (req, res) => {
 app.post('/login', loginLimiter, (req, res) => {
     //
     const ip = getIP(req);
-    log.debug(`Request login to host from: ${ip}`, req.body);
+    log.debug(`Request login to host from: ${ip}`, { username: req.body?.username });
 
     const safeBody = checkXSS(req.body) || {};
     const { username, password } = safeBody;
 
     if (!username || !password) {
-        log.warn('Login failed: missing username or password', req.body);
+        log.warn('Login failed: missing username or password', { ip });
         return res.status(400).json({ message: 'Missing username or password' });
     }
 
@@ -845,7 +1043,7 @@ app.post('/login', loginLimiter, (req, res) => {
     const isPeerValid = isAuthPeer(username, password);
 
     // Peer valid going to auth as host
-    if (hostCfg.protected && isPeerValid && !hostCfg.authenticated) {
+    if (hostCfg.protected && isPeerValid) {
         hostCfg.authenticated = true;
         authHost.setAuthorizedIP(ip, true);
         log.debug('HOST LOGIN OK', {
@@ -854,6 +1052,7 @@ app.post('/login', loginLimiter, (req, res) => {
             authorizedIps: authHost.getAuthorizedIPs(),
         });
         const token = encodeToken({ username: username, password: password, presenter: true });
+        setAuthCookie(res, req, token);
         return res.status(200).json({ message: token });
     }
 
@@ -890,6 +1089,11 @@ app.get('/:roomId', (req, res) => {
     if (!roomId) {
         log.warn('/:roomId empty', roomId);
         return res.redirect('/');
+    }
+
+    const scheduledByShortCode = scheduledMeetings.getByShortCode(roomId);
+    if (scheduledByShortCode) {
+        return res.redirect(`/m/${encodeURIComponent(scheduledByShortCode.shortCode)}`);
     }
 
     log.debug('Detected roomId --> redirect to /join?room=roomId');
@@ -1492,6 +1696,9 @@ io.sockets.on('connect', async (socket) => {
         // guests bypass host protection over the HTTP /join layer).
         const isRoomNew = !(channel in presenters) || Object.keys(presenters[channel]).length === 0;
 
+        const cookieToken = hostCfg.protected ? getAuthTokenFromSocket(socket) : null;
+        const effectiveToken = peer_token || cookieToken;
+
         // Auth is required when global user auth is enabled, when a token is supplied
         // (always validate it), or when host protection is on and this join would open
         // a new room. The last case stops unauthenticated Socket.IO clients from creating
@@ -1499,45 +1706,62 @@ io.sockets.on('connect', async (socket) => {
         const authRequired = hostCfg.user_auth || peer_token || (hostCfg.protected && isRoomNew);
 
         // User Auth required, we check if peer valid
-        if (authRequired) {
+        if (authRequired || effectiveToken) {
             // Check JWT
-            if (peer_token) {
+            if (effectiveToken) {
                 try {
-                    const validToken = await isValidToken(peer_token);
+                    const validToken = await isValidToken(effectiveToken);
 
                     if (!validToken) {
-                        // redirect peer to login page
-                        return socket.emit('unauthorized');
+                        if (authRequired) return socket.emit('unauthorized');
+                    } else {
+                        const { username, password, presenter } = checkXSS(decodeToken(effectiveToken));
+
+                        const isPeerValid = isAuthPeer(username, password);
+
+                        if (!isPeerValid) {
+                            if (authRequired) return socket.emit('unauthorized');
+                        } else {
+                            // Presenter if token 'presenter' is '1'/'true' or first to join room
+                            authenticatedUsername = username;
+                            is_presenter = presenter === '1' || presenter === 'true' || isRoomNew;
+
+                            log.debug('[' + socket.id + '] JOIN ROOM - USER AUTH check peer', {
+                                ip: peer_ip,
+                                peer_username: username,
+                                peer_valid: isPeerValid,
+                                peer_presenter: is_presenter,
+                            });
+                        }
                     }
-
-                    const { username, password, presenter } = checkXSS(decodeToken(peer_token));
-
-                    const isPeerValid = isAuthPeer(username, password);
-
-                    if (!isPeerValid) {
-                        // redirect peer to login page
-                        return socket.emit('unauthorized');
-                    }
-
-                    // Presenter if token 'presenter' is '1'/'true' or first to join room
-                    authenticatedUsername = username;
-                    is_presenter = presenter === '1' || presenter === 'true' || isRoomNew;
-
-                    log.debug('[' + socket.id + '] JOIN ROOM - USER AUTH check peer', {
-                        ip: peer_ip,
-                        peer_username: username,
-                        peer_password: password,
-                        peer_valid: isPeerValid,
-                        peer_presenter: is_presenter,
-                    });
                 } catch (err) {
-                    // redirect peer to login page
-                    log.error('[' + socket.id + '] [Warning] Join Room JWT error', err.message);
-                    return socket.emit('unauthorized');
+                    if (authRequired) {
+                        // redirect peer to login page
+                        log.error('[' + socket.id + '] [Warning] Join Room JWT error', err.message);
+                        return socket.emit('unauthorized');
+                    }
                 }
-            } else {
+            } else if (authRequired) {
                 // redirect peer to login page
                 return socket.emit('unauthorized');
+            }
+        }
+
+        // Enforce scheduled start time: other participants cannot join before scheduledAt
+        const scheduledMeeting = scheduledMeetings.getByRoomId(channel);
+        if (scheduledMeeting && scheduledMeetings.isBeforeStartTime(scheduledMeeting)) {
+            const isScheduledHost = isScheduledMeetingHostSocket(
+                socket,
+                config,
+                scheduledMeeting,
+                authenticatedUsername
+            );
+            if (!isScheduledHost) {
+                log.warn('[' + socket.id + '] - Scheduled meeting has not started yet', {
+                    channel,
+                    scheduledAt: scheduledMeeting.scheduledAt,
+                });
+                return socket.emit('meetingNotStarted', scheduledMeetings.toPublicMetadata(scheduledMeeting));
             }
         }
 
@@ -1552,14 +1776,14 @@ io.sockets.on('connect', async (socket) => {
             return socket.emit('roomIsLocked');
         }
 
-        // Set the presenters
-        const presenter = {
-            peer_ip: peer_ip,
-            peer_name: peer_name,
-            peer_uuid: peer_uuid,
-            is_presenter: is_presenter,
-        };
+        // Store peer_uuid privately on server-side socket for role promotion without broadcasting it
+        socket.peer_uuid = peer_uuid;
 
+        const hasLiveHost = Object.entries(presenters[channel]).some(
+            ([existingID, entry]) => entry && entry.is_host === true && sockets[existingID]?.connected
+        );
+
+        let recoveredRole = null;
         // Recover presenter status only from a disconnected socket. A live
         // presenter must never lose the role to another connection.
         for (const [existingPeerID, existingPresenter] of Object.entries(presenters[channel])) {
@@ -1571,8 +1795,11 @@ io.sockets.on('connect', async (socket) => {
                 existingPresenter.peer_name === peer_name &&
                 existingPresenter.peer_uuid === peer_uuid
             ) {
+                recoveredRole = {
+                    is_host: existingPresenter.is_host !== false,
+                    is_cohost: existingPresenter.is_cohost === true,
+                };
                 delete presenters[channel][existingPeerID];
-                presenters[channel][socket.id] = presenter;
                 log.debug('[' + socket.id + '] Presenter recovered on reconnect', {
                     previous_peer_id: existingPeerID,
                     peer_name: peer_name,
@@ -1581,19 +1808,36 @@ io.sockets.on('connect', async (socket) => {
             }
         }
 
-        // Match configured presenters against authenticated account names,
+        // Match configured presenters against authenticated account names or verified tokens,
         // never client-selected display names.
-        if (authenticatedUsername && roomPresenters && roomPresenters.includes(authenticatedUsername)) {
-            presenters[channel][socket.id] = presenter;
-        } else {
-            // if not match the presenters username, the first one join room is the presenter
-            if (Object.keys(presenters[channel]).length === 0) {
-                presenters[channel][socket.id] = presenter;
-            }
+        const isConfiguredPresenter =
+            Boolean(authenticatedUsername && roomPresenters && roomPresenters.includes(authenticatedUsername)) ||
+            Boolean(effectiveToken && is_presenter);
+        const isFirstPresenter = Object.keys(presenters[channel]).length === 0;
+
+        let isHost = false;
+        let isCohost = false;
+        if (recoveredRole) {
+            isHost = recoveredRole.is_host && !hasLiveHost;
+            isCohost = !isHost && (recoveredRole.is_cohost || recoveredRole.is_host);
+        } else if (isConfiguredPresenter || isFirstPresenter) {
+            isHost = !hasLiveHost;
+            isCohost = hasLiveHost;
         }
 
-        // Check if peer is presenter, if token check the presenter key
-        const isPresenter = peer_token ? is_presenter : isPeerPresenter(channel, socket.id, peer_name, peer_uuid);
+        const isPresenter = Boolean(isHost || isCohost);
+        if (isPresenter) {
+            presenters[channel][socket.id] = {
+                peer_ip: peer_ip,
+                peer_name: peer_name,
+                peer_uuid: peer_uuid,
+                is_presenter: true,
+                is_host: isHost,
+                is_cohost: isCohost,
+            };
+        }
+
+        const peerRole = isHost ? 'host' : isCohost ? 'cohost' : 'participant';
 
         // Room locked by the host for new participants, only presenters can still join
         if (peers[channel]['joinLock'] === true && !isPresenter) {
@@ -1605,15 +1849,27 @@ io.sockets.on('connect', async (socket) => {
         // Some peer info data
         const { osName, osVersion, browserName, browserVersion, extras } = peer_info;
 
+        if (!roomMediaPermissions[channel]) {
+            roomMediaPermissions[channel] = { allowAllMic: false, allowAllCam: false };
+        }
+        const roomPerms = roomMediaPermissions[channel];
+        const micAllowed = isPresenter || Boolean(roomPerms.allowAllMic);
+        const camAllowed = isPresenter || Boolean(roomPerms.allowAllCam);
+        const initialVideoStatus = camAllowed ? peer_video_status : false;
+        const initialAudioStatus = micAllowed ? peer_audio_status : false;
+
         // collect peers info grp by channels
         peers[channel][socket.id] = {
             peer_name: peer_name,
             peer_avatar: peer_avatar,
             peer_presenter: isPresenter,
+            peer_role: peerRole,
+            peer_mic_allowed: micAllowed,
+            peer_cam_allowed: camAllowed,
             peer_video: peer_video,
             peer_audio: peer_audio,
-            peer_video_status: peer_video_status,
-            peer_audio_status: peer_audio_status,
+            peer_video_status: initialVideoStatus,
+            peer_audio_status: initialAudioStatus,
             peer_screen_status: peer_screen_status,
             peer_hand_status: peer_hand_status,
             peer_rec_status: peer_rec_status,
@@ -1644,6 +1900,12 @@ io.sockets.on('connect', async (socket) => {
             host_protected: hostCfg.protected,
             user_auth: hostCfg.user_auth,
             is_presenter: isPresenter,
+            is_host: isHost,
+            is_cohost: isCohost,
+            peer_role: peerRole,
+            mic_allowed: micAllowed,
+            cam_allowed: camAllowed,
+            room_media_permissions: roomPerms,
             join_locked: peers[channel]['joinLock'] === true,
             survey: {
                 active: surveyEnabled,
@@ -1927,6 +2189,22 @@ io.sockets.on('connect', async (socket) => {
             return;
         }
 
+        // Enforce Host / Co-Host permission before a participant can enable mic or camera
+        const senderPeer = peers[room_id]?.[socket.id];
+        const isSenderPresenter = isPeerPresenter(room_id, socket.id, peer_name, socket.peer_uuid);
+        if (!isSenderPresenter && senderPeer) {
+            if (element === 'audio' && status === true && !senderPeer.peer_mic_allowed) {
+                senderPeer.peer_audio_status = false;
+                await sendToPeer(socket.id, sockets, 'mediaPermissionDenied', { media_type: 'audio' });
+                return;
+            }
+            if (element === 'video' && status === true && !senderPeer.peer_cam_allowed) {
+                senderPeer.peer_video_status = false;
+                await sendToPeer(socket.id, sockets, 'mediaPermissionDenied', { media_type: 'video' });
+                return;
+            }
+        }
+
         const data = {
             peer_id: peer_id,
             peer_name: peer_name,
@@ -2011,14 +2289,21 @@ io.sockets.on('connect', async (socket) => {
             return;
         }
 
-        // Only the presenter can do this actions
+        // Only the presenter (Host or Co-Host) can do these actions
         const presenterActions = ['muteAudio', 'hideVideo', 'ejectAll', 'stopScreen', 'recStart', 'recStop'];
         if (presenterActions.some((v) => peer_action === v)) {
             // Authorize using the server-controlled socket.id, not the
             // client-supplied peer_id, to prevent role spoofing.
             const isPresenter = isPeerPresenter(room_id, socket.id, peer_name, peer_uuid);
-            // if not presenter do nothing
             if (!isPresenter) return;
+
+            const isCallerHost = isPeerHost(room_id, socket.id, peer_name, peer_uuid);
+            if (peer_action === 'ejectAll' && !isCallerHost) {
+                return;
+            }
+            if (!send_to_all && !isCallerHost && peers[room_id]?.[peer_id]?.peer_role === 'host') {
+                return;
+            }
         }
 
         const data = {
@@ -2170,14 +2455,311 @@ io.sockets.on('connect', async (socket) => {
 
         // Authorize the caller using socket.id to prevent role spoofing.
         const isPresenter = isPeerPresenter(room_id, socket.id, peer_name, peer_uuid);
+        const isCallerHost = isPeerHost(room_id, socket.id, peer_name, peer_uuid);
+        const targetRole = peers[room_id]?.[peer_id]?.peer_role;
 
-        // Only the presenter can kickOut others
+        // Co-Hosts cannot kick out the Host or another Co-Host.
+        if (!isCallerHost && (targetRole === 'host' || targetRole === 'cohost')) {
+            return;
+        }
+
+        // Only the presenter (Host or Co-Host) can kickOut others
         if (isPresenter) {
             log.debug('[' + socket.id + '] kick out peer [' + peer_id + '] from room_id [' + room_id + ']');
 
             await sendToPeer(peer_id, sockets, 'kickOut', {
                 peer_name: peer_name,
                 peer_kicked_reason: peer_kicked_reason,
+            });
+        }
+    });
+
+    /**
+     * Host-only role management: promote/demote Co-Host or transfer Host
+     */
+    socket.on('roleAction', async (cfg) => {
+        const config = checkXSS(cfg);
+        if (!Validate.isValidData(config)) return;
+
+        const { room_id, target_peer_id, peer_uuid, peer_name, action } = config;
+        if (!room_id || !target_peer_id || !action) return;
+        if (!peers[room_id] || !presenters[room_id]) return;
+        if (roomMetaKeys.has(target_peer_id) || target_peer_id === socket.id) return;
+
+        // Only the current Primary Host can manage Host/Co-Host roles
+        if (!isPeerHost(room_id, socket.id, peer_name, peer_uuid)) {
+            log.debug('roleAction blocked: caller is not room host', {
+                room_id,
+                caller: socket.id,
+                action,
+            });
+            return;
+        }
+
+        const targetPeer = peers[room_id][target_peer_id];
+        const targetSocket = sockets[target_peer_id];
+        if (!targetPeer || !targetSocket) return;
+
+        if (action === 'makeCohost') {
+            presenters[room_id][target_peer_id] = {
+                peer_ip: getSocketIP(targetSocket) || '',
+                peer_name: targetPeer.peer_name,
+                peer_uuid: targetSocket.peer_uuid || '',
+                is_presenter: true,
+                is_host: false,
+                is_cohost: true,
+            };
+            targetPeer.peer_presenter = true;
+            targetPeer.peer_role = 'cohost';
+            targetPeer.peer_mic_allowed = true;
+            targetPeer.peer_cam_allowed = true;
+        } else if (action === 'removeCohost') {
+            if (presenters[room_id][target_peer_id]?.is_host) return;
+            delete presenters[room_id][target_peer_id];
+            targetPeer.peer_presenter = false;
+            targetPeer.peer_role = 'participant';
+            const roomPerms = roomMediaPermissions[room_id] || { allowAllMic: false, allowAllCam: false };
+            targetPeer.peer_mic_allowed = Boolean(roomPerms.allowAllMic);
+            targetPeer.peer_cam_allowed = Boolean(roomPerms.allowAllCam);
+        } else if (action === 'transferHost') {
+            presenters[room_id][target_peer_id] = {
+                peer_ip: getSocketIP(targetSocket) || '',
+                peer_name: targetPeer.peer_name,
+                peer_uuid: targetSocket.peer_uuid || '',
+                is_presenter: true,
+                is_host: true,
+                is_cohost: false,
+            };
+            targetPeer.peer_presenter = true;
+            targetPeer.peer_role = 'host';
+            targetPeer.peer_mic_allowed = true;
+            targetPeer.peer_cam_allowed = true;
+
+            // Demote previous host to Co-Host so they keep moderation controls
+            if (presenters[room_id][socket.id]) {
+                presenters[room_id][socket.id].is_host = false;
+                presenters[room_id][socket.id].is_cohost = true;
+                presenters[room_id][socket.id].is_presenter = true;
+            }
+            if (peers[room_id][socket.id]) {
+                peers[room_id][socket.id].peer_presenter = true;
+                peers[room_id][socket.id].peer_role = 'cohost';
+                peers[room_id][socket.id].peer_mic_allowed = true;
+                peers[room_id][socket.id].peer_cam_allowed = true;
+            }
+        } else {
+            return;
+        }
+
+        const roles = {};
+        for (const pid of Object.keys(peers[room_id])) {
+            if (roomMetaKeys.has(pid) || !peers[room_id][pid]) continue;
+            roles[pid] = {
+                peer_presenter: Boolean(peers[room_id][pid].peer_presenter),
+                peer_role: peers[room_id][pid].peer_role || 'participant',
+                peer_mic_allowed: Boolean(peers[room_id][pid].peer_mic_allowed),
+                peer_cam_allowed: Boolean(peers[room_id][pid].peer_cam_allowed),
+            };
+        }
+
+        const payload = {
+            action,
+            target_peer_id,
+            target_peer_name: targetPeer.peer_name,
+            actor_peer_id: socket.id,
+            actor_peer_name: peer_name,
+            roles,
+        };
+
+        log.debug('roleAction updated', { room_id, action, target_peer_id, actor: socket.id });
+        await sendToRoom(room_id, socket.id, 'roleUpdated', payload);
+        await sendToPeer(socket.id, sockets, 'roleUpdated', payload);
+
+        // If demoted from Co-Host and room defaults keep mic/cam locked, enforce media off
+        if (action === 'removeCohost') {
+            if (!targetPeer.peer_mic_allowed && targetPeer.peer_audio_status) {
+                targetPeer.peer_audio_status = false;
+                await sendToPeer(target_peer_id, sockets, 'peerAction', {
+                    peer_id: target_peer_id,
+                    peer_name: peer_name,
+                    peer_action: 'muteAudio',
+                });
+            }
+            if (!targetPeer.peer_cam_allowed && targetPeer.peer_video_status) {
+                targetPeer.peer_video_status = false;
+                await sendToPeer(target_peer_id, sockets, 'peerAction', {
+                    peer_id: target_peer_id,
+                    peer_name: peer_name,
+                    peer_action: 'hideVideo',
+                });
+            }
+        }
+    });
+
+    /**
+     * Host / Co-Host media permission management (grant / revoke / deny / grantAll / revokeAll)
+     */
+    socket.on('mediaPermission', async (cfg) => {
+        const config = checkXSS(cfg);
+        if (!Validate.isValidData(config)) return;
+
+        const { room_id, target_peer_id, peer_uuid, peer_name, action, media_type } = config;
+        if (!room_id || !action || !media_type) return;
+        if (!peers[room_id]) return;
+        if (!['audio', 'video', 'both'].includes(media_type)) return;
+
+        const isCallerPresenter = isPeerPresenter(room_id, socket.id, peer_name, peer_uuid);
+        if (!isCallerPresenter) {
+            log.debug('mediaPermission blocked: caller is not Host or Co-Host', {
+                room_id,
+                caller: socket.id,
+                action,
+            });
+            return;
+        }
+        const isCallerHost = isPeerHost(room_id, socket.id, peer_name, peer_uuid);
+
+        if (!roomMediaPermissions[room_id]) {
+            roomMediaPermissions[room_id] = { allowAllMic: false, allowAllCam: false };
+        }
+        const roomPerms = roomMediaPermissions[room_id];
+
+        const applyAudio = media_type === 'audio' || media_type === 'both';
+        const applyVideo = media_type === 'video' || media_type === 'both';
+
+        let targetPeerName = '';
+
+        if (action === 'grant' || action === 'revoke') {
+            if (!target_peer_id || roomMetaKeys.has(target_peer_id) || !peers[room_id][target_peer_id]) return;
+            const targetPeer = peers[room_id][target_peer_id];
+            targetPeerName = targetPeer.peer_name;
+            const targetRole = targetPeer.peer_role || 'participant';
+
+            if (action === 'revoke' && !isCallerHost && (targetRole === 'host' || targetRole === 'cohost')) {
+                return;
+            }
+
+            const allowed = action === 'grant';
+            if (applyAudio) targetPeer.peer_mic_allowed = allowed;
+            if (applyVideo) targetPeer.peer_cam_allowed = allowed;
+
+            if (!allowed) {
+                if (applyAudio) {
+                    targetPeer.peer_audio_status = false;
+                    await sendToPeer(target_peer_id, sockets, 'peerAction', {
+                        peer_id: target_peer_id,
+                        peer_name: peer_name,
+                        peer_action: 'muteAudio',
+                    });
+                }
+                if (applyVideo) {
+                    targetPeer.peer_video_status = false;
+                    await sendToPeer(target_peer_id, sockets, 'peerAction', {
+                        peer_id: target_peer_id,
+                        peer_name: peer_name,
+                        peer_action: 'hideVideo',
+                    });
+                }
+            }
+        } else if (action === 'deny') {
+            if (!target_peer_id || roomMetaKeys.has(target_peer_id) || !peers[room_id][target_peer_id]) return;
+            targetPeerName = peers[room_id][target_peer_id].peer_name;
+            await sendToPeer(target_peer_id, sockets, 'mediaPermissionUpdated', {
+                action: 'deny',
+                media_type,
+                target_peer_id,
+                target_peer_name: targetPeerName,
+                actor_peer_id: socket.id,
+                actor_peer_name: peer_name,
+                roomPermissions: roomPerms,
+            });
+            return;
+        } else if (action === 'grantAll' || action === 'revokeAll') {
+            const allowed = action === 'grantAll';
+            if (applyAudio) roomPerms.allowAllMic = allowed;
+            if (applyVideo) roomPerms.allowAllCam = allowed;
+
+            for (const pid of Object.keys(peers[room_id])) {
+                if (roomMetaKeys.has(pid) || !peers[room_id][pid]) continue;
+                const p = peers[room_id][pid];
+                const pRole = p.peer_role || 'participant';
+                if (pRole === 'host' || pRole === 'cohost') continue;
+                if (applyAudio) p.peer_mic_allowed = allowed;
+                if (applyVideo) p.peer_cam_allowed = allowed;
+                if (!allowed) {
+                    if (applyAudio) {
+                        p.peer_audio_status = false;
+                        await sendToPeer(pid, sockets, 'peerAction', {
+                            peer_id: pid,
+                            peer_name: peer_name,
+                            peer_action: 'muteAudio',
+                        });
+                    }
+                    if (applyVideo) {
+                        p.peer_video_status = false;
+                        await sendToPeer(pid, sockets, 'peerAction', {
+                            peer_id: pid,
+                            peer_name: peer_name,
+                            peer_action: 'hideVideo',
+                        });
+                    }
+                }
+            }
+        } else {
+            return;
+        }
+
+        const permissions = {};
+        for (const pid of Object.keys(peers[room_id])) {
+            if (roomMetaKeys.has(pid) || !peers[room_id][pid]) continue;
+            permissions[pid] = {
+                peer_mic_allowed: Boolean(peers[room_id][pid].peer_mic_allowed),
+                peer_cam_allowed: Boolean(peers[room_id][pid].peer_cam_allowed),
+            };
+        }
+
+        const payload = {
+            action,
+            media_type,
+            target_peer_id: target_peer_id || null,
+            target_peer_name: targetPeerName,
+            actor_peer_id: socket.id,
+            actor_peer_name: peer_name,
+            permissions,
+            roomPermissions: { ...roomPerms },
+        };
+
+        log.debug('mediaPermission updated', { room_id, action, media_type, target_peer_id });
+        await sendToRoom(room_id, socket.id, 'mediaPermissionUpdated', payload);
+        await sendToPeer(socket.id, sockets, 'mediaPermissionUpdated', payload);
+    });
+
+    /**
+     * Participant requests permission from Host / Co-Host to enable mic or camera
+     */
+    socket.on('mediaPermissionRequest', async (cfg) => {
+        const config = checkXSS(cfg);
+        if (!Validate.isValidData(config)) return;
+
+        const { room_id, peer_name, media_type } = config;
+        if (!room_id || !isPeerInRoom(room_id, socket.id)) return;
+        if (!['audio', 'video', 'both'].includes(media_type)) return;
+
+        const now = Date.now();
+        if (!socket._lastPermReq) socket._lastPermReq = {};
+        if (now - (socket._lastPermReq[media_type] || 0) < 4000) {
+            return;
+        }
+        socket._lastPermReq[media_type] = now;
+
+        const requesterName = peers[room_id]?.[socket.id]?.peer_name || peer_name || 'Participant';
+        const roomPresentersMap = presenters[room_id] || {};
+        for (const [presenterSocketId, entry] of Object.entries(roomPresentersMap)) {
+            if (!entry || !entry.is_presenter || !sockets[presenterSocketId]?.connected) continue;
+            await sendToPeer(presenterSocketId, sockets, 'mediaPermissionRequested', {
+                requester_peer_id: socket.id,
+                requester_peer_name: requesterName,
+                media_type,
             });
         }
     });
@@ -2801,6 +3383,7 @@ io.sockets.on('connect', async (socket) => {
                 delete channels[channel]; // Clean up channels to prevent memory leak
                 delete wbLocks[channel]; // Clean up whiteboard lock state
                 delete wbParticipantNames[channel]; // Clean up whiteboard participant attribution state
+                delete roomMediaPermissions[channel]; // Clean up room media permissions state
                 delete videoTextAnnotations[channel]; // Clean up persistent screen annotation state
                 delete videoDrawingAnnotations[channel]; // Clean up persistent screen drawing state
             }
@@ -2987,13 +3570,48 @@ function isPeerPresenter(room_id, peer_id, peer_name, peer_uuid) {
 }
 
 /**
+ * Check if peer is the Primary Host of the room
+ * @param {string} room_id
+ * @param {string} peer_id
+ * @param {string} peer_name
+ * @param {string} peer_uuid
+ * @returns {boolean}
+ */
+function isPeerHost(room_id, peer_id, peer_name, peer_uuid) {
+    try {
+        const stored = presenters[room_id]?.[peer_id];
+        return Boolean(
+            stored &&
+            typeof stored === 'object' &&
+            stored.is_presenter === true &&
+            stored.is_host === true &&
+            stored.peer_name === peer_name &&
+            stored.peer_uuid === peer_uuid
+        );
+    } catch (err) {
+        log.error('isPeerHost', err);
+        return false;
+    }
+}
+
+/**
  * Check if peer is present in the host users
  * @param {string} username
  * @param {string} password
  * @returns Boolean true/false
  */
 function isAuthPeer(username, password) {
-    return hostCfg.users && hostCfg.users.some((user) => user.username === username && user.password === password);
+    return (
+        Array.isArray(hostCfg.users) &&
+        hostCfg.users.some(
+            (user) =>
+                user &&
+                typeof user.username === 'string' &&
+                typeof user.password === 'string' &&
+                timingSafeEqualStr(user.username, username) &&
+                timingSafeEqualStr(user.password, password)
+        )
+    );
 }
 
 /**
@@ -3087,6 +3705,237 @@ function getActiveRooms() {
     return roomPeersArray;
 }
 
+const AUTH_COOKIE_NAME = 'yfm_auth';
+
+/**
+ * Parse Cookie header into key/value map
+ * @param {string} cookieHeader
+ * @returns {object}
+ */
+function parseCookies(cookieHeader) {
+    const cookies = {};
+    if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+    for (const part of cookieHeader.split(';')) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx === -1) continue;
+        const key = part.slice(0, eqIdx).trim();
+        const rawVal = part.slice(eqIdx + 1).trim();
+        if (!key) continue;
+        try {
+            cookies[key] = decodeURIComponent(rawVal);
+        } catch {
+            cookies[key] = rawVal;
+        }
+    }
+    return cookies;
+}
+
+/**
+ * Get auth JWT token from HTTP request cookie
+ * @param {object} req
+ * @returns {string|null}
+ */
+function getAuthTokenFromRequest(req) {
+    const cookies = parseCookies(req?.headers?.cookie);
+    return cookies[AUTH_COOKIE_NAME] || null;
+}
+
+/**
+ * Get auth JWT token from Socket.IO handshake cookie
+ * @param {object} socket
+ * @returns {string|null}
+ */
+function getAuthTokenFromSocket(socket) {
+    const cookies = parseCookies(socket?.handshake?.headers?.cookie);
+    return cookies[AUTH_COOKIE_NAME] || null;
+}
+
+/**
+ * Set HttpOnly auth cookie on login response
+ * @param {object} res
+ * @param {object} req
+ * @param {string} token
+ */
+function setAuthCookie(res, req, token) {
+    res.cookie(AUTH_COOKIE_NAME, token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: Boolean(req?.secure),
+        path: '/',
+    });
+}
+
+/**
+ * Clear HttpOnly auth cookie on logout
+ * @param {object} res
+ */
+function clearAuthCookie(res) {
+    res.clearCookie(AUTH_COOKIE_NAME, {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+    });
+}
+
+/**
+ * Validate redirect target is a safe relative internal path
+ * @param {string} target
+ * @returns {string}
+ */
+function getSafeRedirectTarget(target) {
+    if (typeof target === 'string' && /^\/(?!\/|\\)/.test(target)) {
+        return target;
+    }
+    return '/';
+}
+
+const HOST_KEYS_COOKIE_NAME = 'yfm_host_keys';
+
+function timingSafeEqualStr(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const bufA = Buffer.from(a);
+    const bufB = Buffer.from(b);
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getHostKeysFromCookieHeader(cookieHeader) {
+    const cookies = parseCookies(cookieHeader);
+    const raw = cookies[HOST_KEYS_COOKIE_NAME];
+    if (!raw) return {};
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function setHostKeyCookie(res, req, roomId, hostSecret) {
+    if (!roomId || !hostSecret) return;
+    const existing = getHostKeysFromCookieHeader(req?.headers?.cookie);
+    const updated = { ...existing, [roomId]: hostSecret };
+    // Keep cookie size bounded to the most recent 20 scheduled rooms
+    const keys = Object.keys(updated);
+    if (keys.length > 20) {
+        for (const k of keys.slice(0, keys.length - 20)) {
+            delete updated[k];
+        }
+    }
+    res.cookie(HOST_KEYS_COOKIE_NAME, JSON.stringify(updated), {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: Boolean(req?.secure),
+        path: '/',
+    });
+}
+
+function getRequestOrigin(req) {
+    const forwardedProto =
+        trustProxy && req?.headers?.['x-forwarded-proto']
+            ? String(req.headers['x-forwarded-proto']).split(',')[0].trim()
+            : null;
+    const protocol = forwardedProto || (req?.secure ? 'https' : 'http');
+    const reqHost = req?.headers?.host;
+    if (reqHost && typeof reqHost === 'string') {
+        return `${protocol}://${reqHost}`;
+    }
+    return config.server.host;
+}
+
+async function getAuthenticatedIdentity(req) {
+    if (OIDC.enabled && req.oidc?.isAuthenticated()) {
+        const oidcUser = req.oidc.user?.preferred_username || req.oidc.user?.email || req.oidc.user?.sub || null;
+        return { authenticated: true, username: oidcUser, isPresenter: true };
+    }
+    const token = getAuthTokenFromRequest(req) || (typeof req?.query?.token === 'string' ? req.query.token : null);
+    if (!token) return { authenticated: false, username: null, isPresenter: false };
+    try {
+        const valid = await isValidToken(token);
+        if (!valid) return { authenticated: false, username: null, isPresenter: false };
+        const payload = decodeToken(token);
+        if (!payload) return { authenticated: false, username: null, isPresenter: false };
+        const { username, password, presenter } = checkXSS(payload);
+        if (!isAuthPeer(username, password)) {
+            return { authenticated: false, username: null, isPresenter: false };
+        }
+        return {
+            authenticated: true,
+            username: username || null,
+            isPresenter: presenter === '1' || presenter === 'true',
+        };
+    } catch {
+        return { authenticated: false, username: null, isPresenter: false };
+    }
+}
+
+async function isScheduledMeetingHost(req, meeting) {
+    if (!meeting) return false;
+    const queryHostKey = typeof req?.query?.hostKey === 'string' ? req.query.hostKey : '';
+    const headerHostKey = typeof req?.headers?.['x-host-key'] === 'string' ? req.headers['x-host-key'] : '';
+    const cookieHostKeys = getHostKeysFromCookieHeader(req?.headers?.cookie);
+    const cookieHostKey = typeof cookieHostKeys[meeting.roomId] === 'string' ? cookieHostKeys[meeting.roomId] : '';
+
+    if (
+        timingSafeEqualStr(queryHostKey, meeting.hostSecret) ||
+        timingSafeEqualStr(headerHostKey, meeting.hostSecret) ||
+        timingSafeEqualStr(cookieHostKey, meeting.hostSecret)
+    ) {
+        return true;
+    }
+
+    const identity = await getAuthenticatedIdentity(req);
+    if (identity.authenticated) {
+        if (meeting.createdBy && identity.username) {
+            return identity.username === meeting.createdBy;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+function isScheduledMeetingHostSocket(socket, joinConfig, meeting, authenticatedUsername) {
+    if (!meeting) return false;
+    const cfgHostKey = typeof joinConfig?.host_key === 'string' ? joinConfig.host_key : '';
+    const cookieHostKeys = getHostKeysFromCookieHeader(socket?.handshake?.headers?.cookie);
+    const cookieHostKey = typeof cookieHostKeys[meeting.roomId] === 'string' ? cookieHostKeys[meeting.roomId] : '';
+
+    if (timingSafeEqualStr(cfgHostKey, meeting.hostSecret) || timingSafeEqualStr(cookieHostKey, meeting.hostSecret)) {
+        return true;
+    }
+
+    if (authenticatedUsername) {
+        if (meeting.createdBy) {
+            return authenticatedUsername === meeting.createdBy;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Verify if the current HTTP request carries a valid authenticated host session
+ * @param {object} req
+ * @returns {Promise<boolean>}
+ */
+async function isAuthenticatedRequest(req) {
+    if (OIDC.enabled && req.oidc?.isAuthenticated()) return true;
+    const token = getAuthTokenFromRequest(req);
+    if (!token) return false;
+    try {
+        const valid = await isValidToken(token);
+        if (!valid) return false;
+        const payload = decodeToken(token);
+        if (!payload) return false;
+        const { username, password } = checkXSS(payload);
+        return Boolean(isAuthPeer(username, password));
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Check if Allowed Room Access
  * @param {string} logMessage
@@ -3094,20 +3943,34 @@ function getActiveRooms() {
  * @param {object} hostCfg
  * @param {object} peers
  * @param {string} roomId
- * @returns boolean true/false
+ * @returns {Promise<boolean>}
  */
-function isAllowedRoomAccess(logMessage, req, hostCfg, peers, roomId) {
+async function isAllowedRoomAccess(logMessage, req, hostCfg, peers, roomId) {
+    const scheduledMeeting = scheduledMeetings.getByRoomId(roomId);
+    if (scheduledMeeting && scheduledMeetings.isBeforeStartTime(scheduledMeeting)) {
+        const isHost = await isScheduledMeetingHost(req, scheduledMeeting);
+        if (!isHost) {
+            log.debug(logMessage, {
+                roomId,
+                scheduledBlocked: true,
+                scheduledAt: scheduledMeeting.scheduledAt,
+                allowRoomAccess: false,
+            });
+            return false;
+        }
+    }
+
     const OIDCUserAuthenticated = OIDC.enabled && req.oidc.isAuthenticated();
     const OIDCAllowRoomCreationForAuthUsers = OIDC.allowRoomCreationForAuthUsers;
-    const hostUserAuthenticated = hostCfg.protected && hostCfg.authenticated;
+    const hostUserAuthenticated = hostCfg.protected && (await isAuthenticatedRequest(req));
     const roomExist = roomId in peers;
     const roomCount = Object.keys(peers).length;
 
     const allowRoomAccess =
         (!hostCfg.protected && !OIDC.enabled) || // No host protection and OIDC mode enabled (default)
         (OIDCUserAuthenticated && roomExist) || // User authenticated via OIDC and room Exist
-        (hostUserAuthenticated && roomExist) || // User authenticated via Login and room Exist
-        ((OIDCUserAuthenticated || hostUserAuthenticated) && roomCount === 0) || // User authenticated joins the first room
+        hostUserAuthenticated || // User authenticated via Login cookie
+        (OIDCUserAuthenticated && roomCount === 0) || // User authenticated joins the first room
         (OIDCUserAuthenticated && OIDCAllowRoomCreationForAuthUsers) || // Allow room creation if authenticated via OIDC
         roomExist; // User Or Guest join an existing Room
 
@@ -3120,7 +3983,7 @@ function isAllowedRoomAccess(logMessage, req, hostCfg, peers, roomId) {
             roomId: roomId,
             OIDCUserEnabled: OIDC.enabled,
             hostProtected: hostCfg.protected,
-            hostAuthenticated: hostCfg.authenticated,
+            hostAuthenticated: hostUserAuthenticated,
             OIDCAllowRoomCreationForAuthUsers,
         },
         allowRoomAccess: allowRoomAccess,

@@ -70,7 +70,10 @@
         <div class="body-wrap">
             <header class="site-header reveal-from-top">
                 <div class="container">
-                    <div class="site-header-inner" style="justify-content: center; display: flex; align-items: center">
+                    <div
+                        class="site-header-inner"
+                        style="justify-content: center; display: flex; align-items: center; position: relative"
+                    >
                         <div
                             class="brand"
                             style="
@@ -96,6 +99,29 @@
                                 />
                             </a>
                         </div>
+                        <a
+                            id="logoutButton"
+                            href="/logout"
+                            style="
+                                display: none;
+                                position: absolute;
+                                right: 0;
+                                align-items: center;
+                                gap: 6px;
+                                padding: 8px 14px;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: #5e2d88;
+                                background: rgba(255, 255, 255, 0.85);
+                                border: 1px solid rgba(124, 53, 202, 0.25);
+                                border-radius: 10px;
+                                text-decoration: none;
+                                box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+                            "
+                        >
+                            <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+                            <span>Logout</span>
+                        </a>
                     </div>
                 </div>
             </header>
@@ -133,7 +159,14 @@
                                             Join Room
                                         </button>
                                     </div>
-                                    <div class="mt-16">
+                                    <div class="mt-16" style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px">
+                                        <button
+                                            id="scheduleMeetingButton"
+                                            class="button button-custom-room button-block br-6"
+                                        >
+                                            <i class="fa-regular fa-calendar-plus" aria-hidden="true" style="margin-right: 6px"></i>
+                                            Schedule Meeting
+                                        </button>
                                         <button
                                             id="customizeRoomButton"
                                             class="button button-custom-room button-block br-6"

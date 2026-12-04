@@ -645,6 +645,36 @@
     margin-right: 6px;
 }
 
+.videoPeerName.isHost::before {
+    content: '\f521';
+    font-family: 'Font Awesome 6 Free';
+    font-weight: 900;
+    color: #f59e0b;
+    margin-right: 6px;
+}
+
+.videoPeerName.isHost::after {
+    content: 'Host';
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(124, 53, 202, 0.88);
+    color: #fff;
+}
+
+.videoPeerName.isCohost::after {
+    content: 'Co-Host';
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    background: rgba(16, 185, 129, 0.88);
+    color: #fff;
+}
+
 /*--------------------------------------------------------------
 # Video Avatar image
 --------------------------------------------------------------*/

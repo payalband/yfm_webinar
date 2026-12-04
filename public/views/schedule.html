@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <title id="scheduleTitle">YFM Webinar - Schedule Meeting</title>
+        <link id="shortcutIcon" rel="shortcut icon" href="../images/yfm-favicon.png?v=2" />
+        <link id="appleTouchIcon" rel="apple-touch-icon" href="../images/yfm-favicon.png?v=2" />
+
+        <meta charset="utf-8" />
+        <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="darkreader-lock" />
+
+        <!-- https://ogp.me -->
+        <meta property="og:type" content="{{OG_TYPE}}" />
+        <meta property="og:site_name" content="{{OG_SITE_NAME}}" />
+        <meta property="og:title" content="{{OG_TITLE}}" />
+        <meta property="og:description" content="{{OG_DESCRIPTION}}" />
+        <meta property="og:image" content="{{OG_IMAGE}}" />
+        <meta property="og:url" content="{{OG_URL}}" />
+
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
+        <link rel="stylesheet" href="../css/_tokens.css" />
+        <link rel="stylesheet" href="../css/schedule.css" />
+
+        <script src="https://cdn.jsdelivr.net/npm/xss/dist/xss.min.js"></script>
+    </head>
+    <body>
+        <header class="sc-header">
+            <a class="sc-brand" href="/" aria-label="YFM Webinar home">
+                <img src="../images/yfm-logo.png" alt="YourFuture Mantra" />
+            </a>
+            <div class="sc-header-actions">
+                <a class="sc-back" href="/"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Home</a>
+                <a id="logoutButton" class="sc-logout" href="/logout" style="display: none">
+                    <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+                    <span>Logout</span>
+                </a>
+            </div>
+        </header>
+
+        <main class="sc-page">
+            <div class="sc-intro">
+                <p class="sc-eyebrow">Meeting scheduler</p>
+                <h1 class="sc-title">Schedule a meeting</h1>
+                <p class="sc-lead">
+                    Set the meeting date and time, get a short join link and ready-to-share invitation message, and
+                    prevent participants from joining before the scheduled start time.
+                </p>
+            </div>
+
+            <div class="sc-layout">
+                <section class="sc-card" aria-labelledby="sched-form-heading">
+                    <div class="sc-card-head">
+                        <div>
+                            <h2 id="sched-form-heading" class="sc-card-title">Meeting details</h2>
+                            <p class="sc-card-sub">Participants can only enter once the scheduled time begins.</p>
+                        </div>
+                        <span id="schedTzPill" class="sc-tz-pill">
+                            <i class="fa-solid fa-globe" aria-hidden="true"></i>
+                            <span id="schedTzText">Local time</span>
+                        </span>
+                    </div>
+
+                    <form id="scheduleForm" autocomplete="off">
+                        <div class="sc-form-grid">
+                            <div class="sc-field sc-field-full">
+                                <label class="sc-label" for="schedTitle">Meeting title</label>
+                                <input
+                                    id="schedTitle"
+                                    class="sc-input"
+                                    type="text"
+                                    maxlength="120"
+                                    placeholder="Weekly Strategy Webinar"
+                                    required
+                                />
+                            </div>
+
+                            <div class="sc-field sc-field-full">
+                                <label class="sc-label" for="schedDateTime">Date &amp; time</label>
+                                <input id="schedDateTime" class="sc-input" type="datetime-local" required />
+                                <div class="sc-presets" aria-label="Quick time presets">
+                                    <button class="sc-preset-btn" type="button" data-offset-min="15">+15 min</button>
+                                    <button class="sc-preset-btn" type="button" data-offset-min="30">+30 min</button>
+                                    <button class="sc-preset-btn" type="button" data-offset-min="60">+1 hour</button>
+                                    <button class="sc-preset-btn" type="button" data-tomorrow="10:00">
+                                        Tomorrow 10:00 AM
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="sc-field">
+                                <label class="sc-label" for="schedDuration"
+                                    >Duration <span class="sc-optional">Optional</span></label
+                                >
+                                <select id="schedDuration" class="sc-select">
+                                    <option value="">Unlimited</option>
+                                    <option value="15">15 minutes</option>
+                                    <option value="30" selected>30 minutes</option>
+                                    <option value="45">45 minutes</option>
+                                    <option value="60">1 hour</option>
+                                    <option value="90">1.5 hours</option>
+                                    <option value="120">2 hours</option>
+                                </select>
+                            </div>
+
+                            <div class="sc-field">
+                                <label class="sc-label" for="schedHostName"
+                                    >Host name <span class="sc-optional">Optional</span></label
+                                >
+                                <input
+                                    id="schedHostName"
+                                    class="sc-input"
+                                    type="text"
+                                    maxlength="64"
+                                    placeholder="Your name"
+                                />
+                            </div>
+
+                            <div class="sc-field sc-field-full">
+                                <label class="sc-label" for="schedRoom"
+                                    >Custom room name <span class="sc-optional">Optional (auto-generated if blank)</span></label
+                                >
+                                <div class="sc-input-group">
+                                    <input
+                                        id="schedRoom"
+                                        class="sc-input"
+                                        type="text"
+                                        maxlength="64"
+                                        placeholder="Auto-generated from title"
+                                    />
+                                    <button id="schedGenRoom" class="sc-btn-secondary" type="button">
+                                        <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Generate
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="sc-field sc-field-full">
+                                <label class="sc-label" for="schedDescription"
+                                    >Agenda / notes <span class="sc-optional">Optional</span></label
+                                >
+                                <textarea
+                                    id="schedDescription"
+                                    class="sc-textarea"
+                                    maxlength="500"
+                                    placeholder="Share key topics or instructions for participants..."
+                                ></textarea>
+                            </div>
+                        </div>
+
+                        <p id="schedError" class="sc-error" role="alert" hidden></p>
+
+                        <button id="schedSubmitBtn" class="sc-btn-primary" type="submit">
+                            <i class="fa-regular fa-calendar-check" aria-hidden="true"></i>
+                            <span>Schedule Meeting &amp; Generate Invite</span>
+                        </button>
+                    </form>
+                </section>
+
+                <aside class="sc-card" aria-labelledby="invite-heading">
+                    <div class="sc-card-head">
+                        <div>
+                            <h2 id="invite-heading" class="sc-card-title">Invitation &amp; short link</h2>
+                            <p class="sc-card-sub">Share the short link or full invitation message with participants.</p>
+                        </div>
+                    </div>
+
+                    <div id="schedInviteEmpty" class="sc-empty-invite">
+                        <i class="fa-regular fa-paper-plane" aria-hidden="true"></i>
+                        <p>
+                            Schedule a meeting on the left to generate a short link and invitation message with the
+                            meeting time.
+                        </p>
+                    </div>
+
+                    <div id="schedInvitePanel" hidden>
+                        <div class="sc-invite-badge">
+                            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                            <span>Protected until scheduled start time</span>
+                        </div>
+
+                        <div class="sc-invite-meta">
+                            <div class="sc-invite-meta-row">
+                                <i class="fa-solid fa-video" aria-hidden="true"></i>
+                                <strong id="inviteTitleText"></strong>
+                            </div>
+                            <div class="sc-invite-meta-row">
+                                <i class="fa-regular fa-clock" aria-hidden="true"></i>
+                                <span id="inviteTimeText"></span>
+                            </div>
+                        </div>
+
+                        <label class="sc-label" for="schedShortUrl">Short meeting link</label>
+                        <div class="sc-short-link-box" style="margin-top: 6px">
+                            <input id="schedShortUrl" class="sc-short-link-input" type="text" readonly />
+                            <button id="copyShortUrlBtn" class="sc-btn-secondary" type="button">
+                                <i class="fa-regular fa-copy" aria-hidden="true"></i> Copy Link
+                            </button>
+                        </div>
+
+                        <label class="sc-label" for="schedInviteMessage">Invitation message</label>
+                        <textarea
+                            id="schedInviteMessage"
+                            class="sc-invite-msg"
+                            style="margin-top: 6px"
+                            readonly
+                        ></textarea>
+
+                        <div class="sc-invite-actions">
+                            <button id="copyInviteBtn" class="sc-btn-copy-main" type="button">
+                                <i class="fa-regular fa-copy" aria-hidden="true"></i> Copy Invitation
+                            </button>
+                            <button id="shareNativeBtn" class="sc-btn-secondary" type="button" hidden>
+                                <i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Share
+                            </button>
+                        </div>
+
+                        <div class="sc-share-row">
+                            <a id="shareEmailLink" class="sc-btn-secondary" href="#">
+                                <i class="fa-regular fa-envelope" aria-hidden="true"></i> Email Invite
+                            </a>
+                            <a id="shareWhatsAppLink" class="sc-btn-secondary" target="_blank" rel="noopener noreferrer" href="#">
+                                <i class="fa-brands fa-whatsapp" aria-hidden="true"></i> WhatsApp
+                            </a>
+                        </div>
+
+                        <div class="sc-host-start-wrap">
+                            <span class="sc-host-note">As host, you can enter early to prepare the room.</span>
+                            <a id="hostStartLink" class="sc-btn-secondary" href="#">
+                                <i class="fa-solid fa-door-open" aria-hidden="true"></i> Join as Host
+                            </a>
+                        </div>
+
+                        <p id="inviteStatusToast" class="sc-status-toast" role="status" aria-live="polite"></p>
+                    </div>
+                </aside>
+            </div>
+
+            <section class="sc-card sc-list-section" aria-labelledby="upcoming-heading">
+                <div class="sc-card-head">
+                    <div>
+                        <h2 id="upcoming-heading" class="sc-card-title">Scheduled meetings</h2>
+                        <p class="sc-card-sub">Manage your scheduled meetings, copy invitations, or start as host.</p>
+                    </div>
+                    <button id="refreshScheduleBtn" class="sc-btn-secondary" type="button">
+                        <i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh
+                    </button>
+                </div>
+
+                <div id="schedEmptyList" class="sc-empty-invite" style="padding: 24px">
+                    <p>No meetings scheduled yet.</p>
+                </div>
+                <div id="schedList" class="sc-meeting-list"></div>
+            </section>
+        </main>
+
+        <script defer src="../js/schedule.js"></script>
+    </body>
+</html>
