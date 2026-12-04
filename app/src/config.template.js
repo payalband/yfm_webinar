@@ -92,7 +92,7 @@ module.exports = {
     // Host Protection
     // ==========================================
     host: {
-        protected: getEnvBoolean(process.env.HOST_PROTECTED),
+        protected: getEnvBoolean(process.env.HOST_PROTECTED, true),
         userAuth: getEnvBoolean(process.env.HOST_USER_AUTH),
         // HOST_USERS passwords must contain between 1 and 36 characters.
         users: parseJsonEnv(process.env.HOST_USERS, [{ username: 'MiroTalk', password: 'P2P' }]),
