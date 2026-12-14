@@ -2214,6 +2214,8 @@ async function whoAreYou() {
     initVideoContainerShow(myVideoStatus);
 
     window.localStorage.peer_name = await getUserName();
+    const rawDefaultPeerName = getQueryParam('defaultName');
+    const defaultPeerName = rawDefaultPeerName && !isHtml(rawDefaultPeerName) ? rawDefaultPeerName : '';
 
     Swal.fire({
         allowOutsideClick: false,
@@ -2224,7 +2226,7 @@ async function whoAreYou() {
         input: 'text',
         inputPlaceholder: 'Enter your email or name',
         inputAttributes: { maxlength: 254, id: 'usernameInput' },
-        inputValue: window.localStorage.peer_name ? window.localStorage.peer_name : '',
+        inputValue: defaultPeerName || (window.localStorage.peer_name ? window.localStorage.peer_name : ''),
         html: initUser, // inject html
         confirmButtonText: `Join meeting`,
         customClass: { popup: 'init-modal-size' },

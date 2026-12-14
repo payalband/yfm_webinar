@@ -154,12 +154,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function buildHostStartUrl(url) {
+        if (!url) return url;
+        try {
+            const parsed = new URL(url, window.location.origin);
+            if (!parsed.searchParams.has('defaultName')) {
+                parsed.searchParams.set('defaultName', 'Your Future Mantra');
+            }
+            return parsed.toString();
+        } catch {
+            const sep = url.includes('?') ? '&' : '?';
+            return `${url}${sep}defaultName=${encodeURIComponent('Your Future Mantra')}`;
+        }
+    }
+
     function showInvitation(payload) {
         if (!payload || !payload.shortUrl) return;
         const meeting = payload.meeting || payload;
         const shortUrl = payload.shortUrl;
         const invitationMessage = payload.invitationMessage || '';
-        const hostStartUrl = payload.hostStartUrl || shortUrl;
+        const hostStartUrl = buildHostStartUrl(payload.hostStartUrl || shortUrl);
 
         inviteEmptyEl.hidden = true;
         invitePanelEl.hidden = false;
@@ -312,7 +326,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const joinLink = document.createElement('a');
             joinLink.className = 'sc-btn-secondary';
-            joinLink.href = item.hostStartUrl || item.shortUrl;
+            joinLink.href = buildHostStartUrl(item.hostStartUrl || item.shortUrl);
             joinLink.textContent = 'Start';
 
             const delBtn = document.createElement('button');
