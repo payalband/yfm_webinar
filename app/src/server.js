@@ -1838,6 +1838,8 @@ io.sockets.on('connect', async (socket) => {
         }
 
         const peerRole = isHost ? 'host' : isCohost ? 'cohost' : 'participant';
+        const isAdminHost = isHost && (!authenticatedUsername || authenticatedUsername === 'admin');
+        const effectivePeerAvatar = peer_avatar || (isAdminHost ? '/images/yfm-host-avatar.png' : '');
 
         // Room locked by the host for new participants, only presenters can still join
         if (peers[channel]['joinLock'] === true && !isPresenter) {
@@ -1861,7 +1863,7 @@ io.sockets.on('connect', async (socket) => {
         // collect peers info grp by channels
         peers[channel][socket.id] = {
             peer_name: peer_name,
-            peer_avatar: peer_avatar,
+            peer_avatar: effectivePeerAvatar,
             peer_presenter: isPresenter,
             peer_role: peerRole,
             peer_mic_allowed: micAllowed,
@@ -1903,6 +1905,7 @@ io.sockets.on('connect', async (socket) => {
             is_host: isHost,
             is_cohost: isCohost,
             peer_role: peerRole,
+            peer_avatar: effectivePeerAvatar,
             mic_allowed: micAllowed,
             cam_allowed: camAllowed,
             room_media_permissions: roomPerms,

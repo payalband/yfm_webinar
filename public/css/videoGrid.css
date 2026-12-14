@@ -686,6 +686,8 @@
     width: var(--vmi-wh);
     height: var(--vmi-wh);
     border-radius: 50%;
+    object-fit: contain;
+    background: #ffffff;
     /*center*/
     top: 50%;
     left: 50%;

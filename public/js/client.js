@@ -1655,6 +1655,7 @@ function handleServerInfo(config) {
         is_host,
         is_cohost,
         peer_role,
+        peer_avatar,
         mic_allowed,
         cam_allowed,
         room_media_permissions,
@@ -1710,6 +1711,12 @@ function handleServerInfo(config) {
     isPeerPresenter.innerText = getRoleDisplayLabel(myPeerRole);
     setPresenterBadge(myVideoPeerName, isPresenter, myPeerRole);
     setPresenterBadge(getId('myScreenPeerName'), isPresenter, myPeerRole);
+    if (isHost && peer_avatar && !myPeerAvatar && isValidAvatarURL(peer_avatar)) {
+        myPeerAvatar = peer_avatar;
+        setPeerAvatarImgName('myVideoAvatarImage', myPeerName, myPeerAvatar);
+        setPeerAvatarImgName('myProfileAvatar', myPeerName, myPeerAvatar);
+        setPeerChatAvatarImgName('right', myPeerName, myPeerAvatar);
+    }
 
     // Peer identified if presenter or not then....
     handleShortcuts();
@@ -13893,6 +13900,7 @@ function isImageURL(input) {
 function isValidAvatarURL(input) {
     if (!input || typeof input !== 'string') return false;
     if (input.startsWith('data:')) return false;
+    if (/^\/images\/[a-zA-Z0-9_./-]+$/.test(input) && !input.includes('..')) return true;
     try {
         const url = new URL(input);
         return url.protocol === 'http:' || url.protocol === 'https:';

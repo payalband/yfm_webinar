@@ -4372,6 +4372,8 @@ button {
     width: 64px;
     height: 64px;
     border-radius: 50px;
+    object-fit: contain;
+    background: #ffffff;
     border: 2px solid #e2e8f0;
 }
 
