@@ -417,6 +417,60 @@ const videoTextAnnotations = {}; // persistent screen text annotation state grp 
 const videoDrawingAnnotations = {}; // persistent screen drawing annotation state grp by channels
 
 const roomMetaKeys = new Set(['lock', 'password', 'joinLock']);
+const roomRoleHistory = {}; // { [channel]: { byUuid: Map, byUser: Map, scheduledHostRole: object|null, updatedAt: number } }
+const ROLE_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+function getRoomRoleHistory(channel) {
+    const now = Date.now();
+    if (!roomRoleHistory[channel]) {
+        roomRoleHistory[channel] = {
+            byUuid: new Map(),
+            byUser: new Map(),
+            scheduledHostRole: null,
+            updatedAt: now,
+        };
+    } else {
+        roomRoleHistory[channel].updatedAt = now;
+    }
+    return roomRoleHistory[channel];
+}
+
+function pruneStaleRoomRoleHistory() {
+    const now = Date.now();
+    for (const [ch, entry] of Object.entries(roomRoleHistory)) {
+        if (!(ch in peers) && now - (entry?.updatedAt || 0) > ROLE_HISTORY_TTL_MS) {
+            delete roomRoleHistory[ch];
+        }
+    }
+}
+
+function recordPeerRoleHistory(channel, { peerUuid, username, isScheduledHost, role, forceUserUpdate = false }) {
+    const history = getRoomRoleHistory(channel);
+    if (peerUuid && typeof peerUuid === 'string') {
+        if (role) {
+            history.byUuid.set(peerUuid, { ...role });
+        } else {
+            history.byUuid.delete(peerUuid);
+        }
+    }
+    if (username && typeof username === 'string') {
+        if (role) {
+            const existingUserRole = history.byUser.get(username);
+            if (forceUserUpdate || !existingUserRole || role.is_host) {
+                history.byUser.set(username, { ...role });
+            }
+        } else if (forceUserUpdate) {
+            history.byUser.delete(username);
+        }
+    }
+    if (isScheduledHost) {
+        if (role) {
+            history.scheduledHostRole = { ...role };
+        } else if (forceUserUpdate) {
+            history.scheduledHostRole = null;
+        }
+    }
+}
 
 function getPeerCount(roomId) {
     if (!peers[roomId]) return 0;
@@ -1749,13 +1803,10 @@ io.sockets.on('connect', async (socket) => {
 
         // Enforce scheduled start time: other participants cannot join before scheduledAt
         const scheduledMeeting = scheduledMeetings.getByRoomId(channel);
+        const isScheduledHost = scheduledMeeting
+            ? isScheduledMeetingHostSocket(socket, config, scheduledMeeting, authenticatedUsername)
+            : false;
         if (scheduledMeeting && scheduledMeetings.isBeforeStartTime(scheduledMeeting)) {
-            const isScheduledHost = isScheduledMeetingHostSocket(
-                socket,
-                config,
-                scheduledMeeting,
-                authenticatedUsername
-            );
             if (!isScheduledHost) {
                 log.warn('[' + socket.id + '] - Scheduled meeting has not started yet', {
                     channel,
@@ -1776,35 +1827,89 @@ io.sockets.on('connect', async (socket) => {
             return socket.emit('roomIsLocked');
         }
 
-        // Store peer_uuid privately on server-side socket for role promotion without broadcasting it
+        // Store identity metadata privately on server-side socket for role recovery without broadcasting it
         socket.peer_uuid = peer_uuid;
+        socket.authenticatedUsername = authenticatedUsername || null;
+        socket.isScheduledHost = Boolean(isScheduledHost);
 
         const hasLiveHost = Object.entries(presenters[channel]).some(
             ([existingID, entry]) => entry && entry.is_host === true && sockets[existingID]?.connected
         );
-
-        let recoveredRole = null;
-        // Recover presenter status only from a disconnected socket. A live
-        // presenter must never lose the role to another connection.
-        for (const [existingPeerID, existingPresenter] of Object.entries(presenters[channel])) {
-            if (
+        const hasLiveSameUuidPresenter = Object.entries(presenters[channel]).some(
+            ([existingPeerID, existingPresenter]) =>
                 existingPeerID !== socket.id &&
-                !sockets[existingPeerID]?.connected &&
+                sockets[existingPeerID]?.connected &&
                 existingPresenter &&
                 existingPresenter.is_presenter === true &&
-                existingPresenter.peer_name === peer_name &&
+                peer_uuid &&
                 existingPresenter.peer_uuid === peer_uuid
-            ) {
+        );
+
+        let recoveredRole = null;
+        // Recover presenter status only when no live socket already holds this peer_uuid.
+        // A live presenter must never lose the role to another connection.
+        if (!hasLiveSameUuidPresenter) {
+            for (const [existingPeerID, existingPresenter] of Object.entries(presenters[channel])) {
+                if (
+                    existingPeerID !== socket.id &&
+                    !sockets[existingPeerID]?.connected &&
+                    existingPresenter &&
+                    existingPresenter.is_presenter === true &&
+                    peer_uuid &&
+                    existingPresenter.peer_uuid === peer_uuid
+                ) {
+                    recoveredRole = {
+                        is_host: existingPresenter.is_host !== false,
+                        is_cohost: existingPresenter.is_cohost === true,
+                    };
+                    delete presenters[channel][existingPeerID];
+                    log.debug('[' + socket.id + '] Presenter recovered on reconnect', {
+                        previous_peer_id: existingPeerID,
+                        peer_name: peer_name,
+                    });
+                    break;
+                }
+            }
+
+            const roleHistory = getRoomRoleHistory(channel);
+            if (!recoveredRole && peer_uuid && roleHistory.byUuid.has(peer_uuid)) {
+                const savedRole = roleHistory.byUuid.get(peer_uuid);
+                if (savedRole && savedRole.is_presenter) {
+                    recoveredRole = {
+                        is_host: savedRole.is_host === true,
+                        is_cohost: savedRole.is_cohost === true,
+                    };
+                }
+            }
+            if (!recoveredRole && isScheduledHost && roleHistory.scheduledHostRole?.is_presenter) {
                 recoveredRole = {
-                    is_host: existingPresenter.is_host !== false,
-                    is_cohost: existingPresenter.is_cohost === true,
+                    is_host: roleHistory.scheduledHostRole.is_host === true,
+                    is_cohost: roleHistory.scheduledHostRole.is_cohost === true,
                 };
-                delete presenters[channel][existingPeerID];
-                log.debug('[' + socket.id + '] Presenter recovered on reconnect', {
-                    previous_peer_id: existingPeerID,
-                    peer_name: peer_name,
-                });
-                break;
+            }
+            if (!recoveredRole && authenticatedUsername && roleHistory.byUser.has(authenticatedUsername)) {
+                const savedUserRole = roleHistory.byUser.get(authenticatedUsername);
+                if (savedUserRole && savedUserRole.is_presenter) {
+                    recoveredRole = {
+                        is_host: savedUserRole.is_host === true,
+                        is_cohost: savedUserRole.is_cohost === true,
+                    };
+                }
+            }
+
+            // Clean up any stale disconnected presenter entry for the same authenticated host/scheduler
+            if (recoveredRole && (authenticatedUsername || isScheduledHost)) {
+                for (const [existingPeerID, existingPresenter] of Object.entries(presenters[channel])) {
+                    if (
+                        existingPeerID !== socket.id &&
+                        !sockets[existingPeerID]?.connected &&
+                        existingPresenter &&
+                        ((authenticatedUsername && existingPresenter.username === authenticatedUsername) ||
+                            (isScheduledHost && existingPresenter.is_scheduled_host))
+                    ) {
+                        delete presenters[channel][existingPeerID];
+                    }
+                }
             }
         }
 
@@ -1812,8 +1917,10 @@ io.sockets.on('connect', async (socket) => {
         // never client-selected display names.
         const isConfiguredPresenter =
             Boolean(authenticatedUsername && roomPresenters && roomPresenters.includes(authenticatedUsername)) ||
-            Boolean(effectiveToken && is_presenter);
-        const isFirstPresenter = Object.keys(presenters[channel]).length === 0;
+            Boolean(effectiveToken && is_presenter) ||
+            Boolean(isScheduledHost);
+        const isFirstPresenter =
+            Object.keys(presenters[channel]).length === 0 && (!scheduledMeeting || isScheduledHost);
 
         let isHost = false;
         let isCohost = false;
@@ -1831,10 +1938,18 @@ io.sockets.on('connect', async (socket) => {
                 peer_ip: peer_ip,
                 peer_name: peer_name,
                 peer_uuid: peer_uuid,
+                username: authenticatedUsername || null,
+                is_scheduled_host: Boolean(isScheduledHost),
                 is_presenter: true,
                 is_host: isHost,
                 is_cohost: isCohost,
             };
+            recordPeerRoleHistory(channel, {
+                peerUuid: peer_uuid,
+                username: authenticatedUsername,
+                isScheduledHost,
+                role: { is_host: isHost, is_cohost: isCohost, is_presenter: true },
+            });
         }
 
         const peerRole = isHost ? 'host' : isCohost ? 'cohost' : 'participant';
@@ -2508,6 +2623,8 @@ io.sockets.on('connect', async (socket) => {
                 peer_ip: getSocketIP(targetSocket) || '',
                 peer_name: targetPeer.peer_name,
                 peer_uuid: targetSocket.peer_uuid || '',
+                username: targetSocket.authenticatedUsername || null,
+                is_scheduled_host: Boolean(targetSocket.isScheduledHost),
                 is_presenter: true,
                 is_host: false,
                 is_cohost: true,
@@ -2516,6 +2633,13 @@ io.sockets.on('connect', async (socket) => {
             targetPeer.peer_role = 'cohost';
             targetPeer.peer_mic_allowed = true;
             targetPeer.peer_cam_allowed = true;
+            recordPeerRoleHistory(room_id, {
+                peerUuid: targetSocket.peer_uuid,
+                username: targetSocket.authenticatedUsername,
+                isScheduledHost: targetSocket.isScheduledHost,
+                role: { is_host: false, is_cohost: true, is_presenter: true },
+                forceUserUpdate: true,
+            });
         } else if (action === 'removeCohost') {
             if (presenters[room_id][target_peer_id]?.is_host) return;
             delete presenters[room_id][target_peer_id];
@@ -2524,11 +2648,20 @@ io.sockets.on('connect', async (socket) => {
             const roomPerms = roomMediaPermissions[room_id] || { allowAllMic: false, allowAllCam: false };
             targetPeer.peer_mic_allowed = Boolean(roomPerms.allowAllMic);
             targetPeer.peer_cam_allowed = Boolean(roomPerms.allowAllCam);
+            recordPeerRoleHistory(room_id, {
+                peerUuid: targetSocket.peer_uuid,
+                username: targetSocket.authenticatedUsername,
+                isScheduledHost: targetSocket.isScheduledHost,
+                role: null,
+                forceUserUpdate: true,
+            });
         } else if (action === 'transferHost') {
             presenters[room_id][target_peer_id] = {
                 peer_ip: getSocketIP(targetSocket) || '',
                 peer_name: targetPeer.peer_name,
                 peer_uuid: targetSocket.peer_uuid || '',
+                username: targetSocket.authenticatedUsername || null,
+                is_scheduled_host: Boolean(targetSocket.isScheduledHost),
                 is_presenter: true,
                 is_host: true,
                 is_cohost: false,
@@ -2537,6 +2670,13 @@ io.sockets.on('connect', async (socket) => {
             targetPeer.peer_role = 'host';
             targetPeer.peer_mic_allowed = true;
             targetPeer.peer_cam_allowed = true;
+            recordPeerRoleHistory(room_id, {
+                peerUuid: targetSocket.peer_uuid,
+                username: targetSocket.authenticatedUsername,
+                isScheduledHost: targetSocket.isScheduledHost,
+                role: { is_host: true, is_cohost: false, is_presenter: true },
+                forceUserUpdate: true,
+            });
 
             // Demote previous host to Co-Host so they keep moderation controls
             if (presenters[room_id][socket.id]) {
@@ -2550,6 +2690,13 @@ io.sockets.on('connect', async (socket) => {
                 peers[room_id][socket.id].peer_mic_allowed = true;
                 peers[room_id][socket.id].peer_cam_allowed = true;
             }
+            recordPeerRoleHistory(room_id, {
+                peerUuid: socket.peer_uuid,
+                username: socket.authenticatedUsername,
+                isScheduledHost: socket.isScheduledHost,
+                role: { is_host: false, is_cohost: true, is_presenter: true },
+                forceUserUpdate: true,
+            });
         } else {
             return;
         }
@@ -3389,6 +3536,7 @@ io.sockets.on('connect', async (socket) => {
                 delete roomMediaPermissions[channel]; // Clean up room media permissions state
                 delete videoTextAnnotations[channel]; // Clean up persistent screen annotation state
                 delete videoDrawingAnnotations[channel]; // Clean up persistent screen drawing state
+                pruneStaleRoomRoleHistory();
             }
         } catch (err) {
             log.error('Remove Peer', toJson(err));

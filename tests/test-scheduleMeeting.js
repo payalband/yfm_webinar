@@ -475,4 +475,57 @@ describe('Schedule Meeting E2E (HOST_PROTECTED=false)', function () {
             onTimeSocket.close();
         }
     });
+
+    it('keeps scheduled host role when the host leaves and rejoins (even from a new device/session)', async () => {
+        const scheduledAt = new Date(Date.now() + 1500).toISOString();
+        const createRes = await fetch(`${BASE}/api/schedule`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: 'Host Rejoin Scheduled',
+                scheduledAt,
+                timezone: 'UTC',
+            }),
+        });
+        createRes.status.should.equal(201);
+        const created = await createRes.json();
+        const roomId = created.meeting.roomId;
+        const hostKey = new URL(created.hostStartUrl).searchParams.get('hostKey');
+
+        // Host starts the meeting
+        const host1 = await connectSocket(BASE);
+        const firstJoin = await joinAndAwait(
+            host1,
+            joinCfg(roomId, { host_key: hostKey, peer_uuid: 'sched-host-dev1', peer_name: 'YFM Host' })
+        );
+        firstJoin.event.should.equal('serverInfo');
+        firstJoin.data.is_host.should.equal(true);
+        host1.close();
+
+        await sleep(1800);
+
+        // Guest joins while host is away -> must NOT steal host role
+        const guest = await connectSocket(BASE);
+        try {
+            const guestJoin = await joinAndAwait(guest, joinCfg(roomId, { peer_name: 'Guest' }));
+            guestJoin.event.should.equal('serverInfo');
+            guestJoin.data.is_host.should.equal(false);
+
+            // Host rejoins from a different device/UUID and display name -> still Host
+            const host2 = await connectSocket(BASE);
+            try {
+                const secondJoin = await joinAndAwait(
+                    host2,
+                    joinCfg(roomId, { host_key: hostKey, peer_uuid: 'sched-host-dev2', peer_name: 'Your Future Mantra' })
+                );
+                secondJoin.event.should.equal('serverInfo');
+                secondJoin.data.is_host.should.equal(true);
+                secondJoin.data.peer_role.should.equal('host');
+            } finally {
+                host2.close();
+            }
+        } finally {
+            guest.close();
+        }
+    });
 });

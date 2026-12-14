@@ -360,4 +360,106 @@ describe('test-hostCohost', function () {
             p2.close();
         }
     });
+
+    it('preserves Host and Co-Host access across leave and rejoin (including name change, empty room, and post-transfer)', async () => {
+        const token = await login(HOST_USER, HOST_PASS);
+        const room = 'cohost-rejoin-room';
+
+        const hostUuid = 'rejoin-host-u1';
+        const aliceUuid = 'rejoin-alice-u2';
+        const bobUuid = 'rejoin-bob-u3';
+
+        let host = await connectSocket();
+        let alice = await connectSocket();
+        let bob = await connectSocket();
+
+        try {
+            const h1 = await joinAndAwait(
+                host,
+                joinCfg(room, { peer_token: token, peer_name: 'OriginalHost', peer_uuid: hostUuid })
+            );
+            h1.data.peer_role.should.equal('host');
+
+            await joinAndAwait(alice, joinCfg(room, { peer_name: 'Alice', peer_uuid: aliceUuid }));
+            await joinAndAwait(bob, joinCfg(room, { peer_name: 'Bob', peer_uuid: bobUuid }));
+
+            // Promote Alice to Co-Host
+            await receiveOnce(alice, 'roleUpdated', () => {
+                host.emit('roleAction', {
+                    room_id: room,
+                    target_peer_id: alice.id,
+                    peer_uuid: hostUuid,
+                    peer_name: 'OriginalHost',
+                    action: 'makeCohost',
+                });
+            });
+
+            // Host leaves while Alice & Bob remain, then rejoins with a different display name
+            host.close();
+            await sleep(150);
+            host = await connectSocket();
+            const h2 = await joinAndAwait(
+                host,
+                joinCfg(room, { peer_token: token, peer_name: 'Your Future Mantra', peer_uuid: hostUuid })
+            );
+            h2.data.is_host.should.be.true();
+            h2.data.peer_role.should.equal('host');
+
+            // Co-Host Alice leaves and rejoins with a different display name -> stays Co-Host
+            alice.close();
+            await sleep(150);
+            alice = await connectSocket();
+            const a2 = await joinAndAwait(
+                alice,
+                joinCfg(room, { peer_name: 'Alice Renamed', peer_uuid: aliceUuid })
+            );
+            a2.data.is_host.should.be.false();
+            a2.data.is_cohost.should.be.true();
+            a2.data.peer_role.should.equal('cohost');
+
+            // Host transfers Host role to Bob (original Host becomes Co-Host)
+            await receiveOnce(bob, 'roleUpdated', () => {
+                host.emit('roleAction', {
+                    room_id: room,
+                    target_peer_id: bob.id,
+                    peer_uuid: hostUuid,
+                    peer_name: 'Your Future Mantra',
+                    action: 'transferHost',
+                });
+            });
+
+            // Everyone leaves (room becomes empty), then rejoins
+            host.close();
+            alice.close();
+            bob.close();
+            await sleep(150);
+
+            // Original Host (now Co-Host) rejoins first -> must remain Co-Host, not become Host
+            host = await connectSocket();
+            const h3 = await joinAndAwait(
+                host,
+                joinCfg(room, { peer_token: token, peer_name: 'OriginalHostBack', peer_uuid: hostUuid })
+            );
+            h3.data.is_host.should.be.false();
+            h3.data.is_cohost.should.be.true();
+            h3.data.peer_role.should.equal('cohost');
+
+            // Bob (new Host) rejoins -> must recover Host
+            bob = await connectSocket();
+            const b2 = await joinAndAwait(bob, joinCfg(room, { peer_name: 'Bob', peer_uuid: bobUuid }));
+            b2.data.is_host.should.be.true();
+            b2.data.peer_role.should.equal('host');
+
+            // Alice (Co-Host) rejoins -> must recover Co-Host
+            alice = await connectSocket();
+            const a3 = await joinAndAwait(alice, joinCfg(room, { peer_name: 'Alice', peer_uuid: aliceUuid }));
+            a3.data.is_host.should.be.false();
+            a3.data.is_cohost.should.be.true();
+            a3.data.peer_role.should.equal('cohost');
+        } finally {
+            host?.close();
+            alice?.close();
+            bob?.close();
+        }
+    });
 });
