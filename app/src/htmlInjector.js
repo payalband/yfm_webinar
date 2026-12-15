@@ -21,16 +21,37 @@ class HtmlInjector {
     // Function to get dynamic data for injection (e.g., OG data, title, etc.)
     getInjectData() {
         return {
-            OG_TYPE: this.config?.og?.type || 'app-webrtc',
-            OG_SITE_NAME: this.config?.og?.siteName || 'MiroTalk',
-            OG_TITLE: this.config?.og?.title || 'MiroTalk P2P - Open Source WebRTC Video Calls & Meetings',
+            OG_TYPE: this.config?.og?.type || 'website',
+            OG_SITE_NAME: this.config?.og?.siteName || 'YFM Webinar',
+            OG_TITLE: this.config?.og?.title || 'YFM Webinar',
             OG_DESCRIPTION:
-                this.config?.og?.description ||
-                'MiroTalk P2P is an open-source self-hosted WebRTC video calling and meeting platform. Create fast peer-to-peer video calls with screen sharing, chat, whiteboard and collaboration directly in the browser.',
-            OG_IMAGE: this.config?.og?.image || 'https://p2p.mirotalk.com/images/preview.png',
-            OG_URL: this.config?.og?.url || 'https://p2p.mirotalk.com',
+                typeof this.config?.og?.description === 'string' ? this.config.og.description : '',
+            OG_IMAGE: this.config?.og?.image || '/images/yfm-preview.png',
+            OG_URL: typeof this.config?.og?.url === 'string' ? this.config.og.url : '',
             // Add more data here as needed with fallbacks
         };
+    }
+
+    // Resolve request origin for relative OG assets
+    resolveOrigin(req) {
+        if (!req) return '';
+        const forwardedProto = req.headers?.['x-forwarded-proto']
+            ? String(req.headers['x-forwarded-proto']).split(',')[0].trim().toLowerCase()
+            : null;
+        const protocol =
+            forwardedProto === 'https' || forwardedProto === 'http'
+                ? forwardedProto
+                : req.secure
+                  ? 'https'
+                  : 'http';
+        const rawHost = req.headers?.host;
+        if (rawHost && typeof rawHost === 'string') {
+            const safeHost = rawHost.trim();
+            if (/^[a-zA-Z0-9.-]+(?::\d+)?$/.test(safeHost)) {
+                return `${protocol}://${safeHost}`;
+            }
+        }
+        return '';
     }
 
     // Function to load a file into the cache
@@ -96,11 +117,43 @@ class HtmlInjector {
         }
 
         try {
+            const data = { ...this.injectData };
+            if (data.OG_IMAGE) {
+                const normalizedImage = data.OG_IMAGE.startsWith('../images/')
+                    ? data.OG_IMAGE.replace(/^\.\./, '')
+                    : data.OG_IMAGE;
+                if (normalizedImage.startsWith('/')) {
+                    const origin = this.resolveOrigin(res?.req);
+                    data.OG_IMAGE = origin ? `${origin}${normalizedImage}` : normalizedImage;
+                } else {
+                    data.OG_IMAGE = normalizedImage;
+                }
+            }
+
             // Replace placeholders with dynamic data (OG, TITLE, etc.)
-            const modifiedHTML = cached.replace(
-                /{{(OG_[A-Z_]+)}}/g,
-                (_, key) => this.injectData[key] || ''
-            );
+            let modifiedHTML = cached.replace(/{{(OG_[A-Z_]+)}}/g, (_, key) => data[key] ?? '');
+
+            if (!data.OG_DESCRIPTION) {
+                modifiedHTML = modifiedHTML.replace(
+                    /<meta\b[^>]*\b(?:property=["']og:description["']|name=["'](?:twitter:)?description["'])[^>]*\/?>\s*/gi,
+                    ''
+                );
+            }
+
+            if (!data.OG_URL) {
+                modifiedHTML = modifiedHTML.replace(
+                    /<meta\b[^>]*\bproperty=["']og:url["'][^>]*\/?>\s*/gi,
+                    ''
+                );
+            }
+
+            if (data.OG_IMAGE && !/property=["']og:image:width["']/i.test(modifiedHTML)) {
+                modifiedHTML = modifiedHTML.replace(
+                    /(<meta\b[^>]*\bproperty=["']og:image["'][^>]*\/?>)/i,
+                    (match) =>
+                        `${match}\n        <meta property="og:image:width" content="1200" />\n        <meta property="og:image:height" content="630" />`
+                );
+            }
 
             if (!res.headersSent) {
                 res.send(modifiedHTML);

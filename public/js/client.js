@@ -647,6 +647,7 @@ let notify = getNotify(); // popup room sharing on join
 let chat = getChat(); // popup chat on join
 let notifyBySound = true; // turn on - off sound notifications
 let isPeerReconnected = false;
+let hasInitializedRoomSession = false;
 
 // media
 let useAudio = true; // User allow for microphone usage
@@ -767,6 +768,7 @@ let isMySettingsVisible = false;
 let thisRoomPassword = null;
 let isRoomLocked = false;
 let isJoinLocked = false;
+let meetingScheduleMeta = null;
 let isKeepButtonsVisible = false;
 let isAudioPitchBar = true;
 let isPushToTalkActive = false;
@@ -1159,8 +1161,13 @@ function getRoomId() {
     // check if passed as params /join?room=id
     let queryRoomId = getQueryParam('room');
 
-    // skip /join/
-    let roomId = queryRoomId ? queryRoomId : window.location.pathname.split('/join/')[1];
+    // skip /join/ and normalize trailing slash / URI encoding
+    let rawPathRoomId = window.location.pathname.split('/join/')[1] || '';
+    rawPathRoomId = rawPathRoomId.replace(/\/+$/, '');
+    try {
+        rawPathRoomId = decodeURIComponent(rawPathRoomId);
+    } catch {}
+    let roomId = queryRoomId ? queryRoomId : rawPathRoomId;
 
     // if not specified room id or 'random', create one random
     if (roomId == '' || roomId === 'random') {
@@ -1611,7 +1618,7 @@ async function handleConnect() {
     await getButtons();
 
     // If reconnecting, force rejoin to properly sync with other peers
-    if (localVideoMediaStream && localAudioMediaStream) {
+    if (hasInitializedRoomSession || (localVideoMediaStream && localAudioMediaStream)) {
         await joinToChannel();
     } else {
         await initEnumerateDevices();
@@ -1636,6 +1643,7 @@ async function handleConnect() {
         } catch (uiInitErr) {
             console.error('Error during UI initialization in handleConnect:', uiInitErr);
         }
+        hasInitializedRoomSession = true;
         await whoAreYou();
     }
 }
@@ -3012,7 +3020,6 @@ async function handleAddPeer(config) {
     await handlePeersConnectionStatus(peer_id);
     await msgerAddPeers(peers);
     await handleOnIceCandidate(peer_id);
-    await handleRTCDataChannels(peer_id);
     await handleOnTrack(peer_id, peers);
 
     if ((!peer_video_status || !peer_screen_status) && !needToCreateOfferByPeer[peer_id]) {
@@ -3027,11 +3034,14 @@ async function handleAddPeer(config) {
         });
     }
 
-    // Add tracks (this will trigger onnegotiationneeded if needed)
-    await handleAddTracks(peer_id);
+    await handleRTCDataChannels(peer_id);
 
-    // Create camera tile for peer without camera to show their avatar or has screen sharing on but camera off
-    if (!peer_video || (peer_screen_status && !peer_video_status)) {
+    // Add tracks (this will trigger onnegotiationneeded if needed)
+    await handleAddTracks(peer_id, should_create_offer);
+
+    // Ensure every peer gets a remote tile immediately on join/rejoin
+    // so they appear in the meeting dashboard even if camera is off or tracks are negotiating
+    if (!getId(`${peer_id}___video`)) {
         await loadRemoteMediaStream(new MediaStream(), peers, peer_id, 'video');
     }
 
@@ -3169,7 +3179,15 @@ async function handleOnTrack(peer_id, peers) {
             } else {
                 // Tile already exists (e.g. peer joined with camera off) — just attach the new stream
                 attachMediaStream(element, inbound);
-                elemDisplay(element, true, 'block');
+                if (streamType === 'video') {
+                    const livePeerInfo = allPeers?.[peer_id] || peerInfo;
+                    const showVideo = livePeerInfo.peer_video_status !== false;
+                    elemDisplay(element, showVideo, 'block');
+                    const avatarEl = getId(`${peer_id}_avatar`);
+                    if (avatarEl) elemDisplay(avatarEl, !showVideo, 'block');
+                } else {
+                    elemDisplay(element, true, 'block');
+                }
                 // Safari requires an explicit play() after srcObject is reassigned
                 element.play().catch(() => {});
             }
@@ -3220,15 +3238,20 @@ async function handleOnTrack(peer_id, peers) {
  * https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/addTrack
  * @param {string} peer_id socket.id
  */
-async function handleAddTracks(peer_id) {
+async function handleAddTracks(peer_id, shouldCreateOffer = false) {
     const pc = peerConnections[peer_id];
     const peer_name = allPeers[peer_id]['peer_name'];
 
-    const videoTrack = getVideoTrack(localVideoMediaStream);
-    const screenTrack = getVideoTrack(localScreenMediaStream);
-    const screenAudioTrack =
+    const rawVideoTrack = getVideoTrack(localVideoMediaStream);
+    const videoTrack = rawVideoTrack && rawVideoTrack.readyState === 'live' ? rawVideoTrack : null;
+    const rawScreenTrack = getVideoTrack(localScreenMediaStream);
+    const screenTrack = rawScreenTrack && rawScreenTrack.readyState === 'live' ? rawScreenTrack : null;
+    const rawScreenAudioTrack =
         isScreenStreaming && hasAudioTrack(localScreenMediaStream) ? getAudioTrack(localScreenMediaStream) : null;
-    const micAudioTrack = getAudioTrack(localAudioMediaStream);
+    const screenAudioTrack =
+        rawScreenAudioTrack && rawScreenAudioTrack.readyState === 'live' ? rawScreenAudioTrack : null;
+    const rawMicAudioTrack = getAudioTrack(localAudioMediaStream);
+    const micAudioTrack = rawMicAudioTrack && rawMicAudioTrack.readyState === 'live' ? rawMicAudioTrack : null;
     const audioTrack = screenAudioTrack || micAudioTrack;
     const audioStream = screenAudioTrack ? localScreenMediaStream : localAudioMediaStream;
 
@@ -3242,6 +3265,12 @@ async function handleAddTracks(peer_id) {
     if (videoTrack) {
         console.log('[ADD VIDEO TRACK] to Peer Name [' + peer_name + ']');
         await pc.addTrack(videoTrack, localVideoMediaStream);
+    } else if (
+        shouldCreateOffer &&
+        typeof pc.addTransceiver === 'function' &&
+        !pc.getTransceivers().some((t) => t.receiver?.track?.kind === 'video')
+    ) {
+        pc.addTransceiver('video', { direction: 'recvonly' });
     }
 
     if (screenTrack) {
@@ -3252,6 +3281,12 @@ async function handleAddTracks(peer_id) {
     if (audioTrack && audioStream) {
         console.log('[ADD AUDIO TRACK] to Peer Name [' + peer_name + ']');
         await pc.addTrack(audioTrack, audioStream);
+    } else if (
+        shouldCreateOffer &&
+        typeof pc.addTransceiver === 'function' &&
+        !pc.getTransceivers().some((t) => t.receiver?.track?.kind === 'audio')
+    ) {
+        pc.addTransceiver('audio', { direction: 'recvonly' });
     }
 }
 
@@ -10047,16 +10082,76 @@ function checkButtonsBarAndMenu() {
 }
 
 /**
- * Copy room url to clipboard and share it with navigator share if supported
+ * Prefetch public scheduled meeting metadata for in-meeting sharing
+ */
+function prefetchMeetingScheduleMeta() {
+    if (!roomId || typeof fetch !== 'function') return;
+    fetch(`/api/schedule/public/${encodeURIComponent(roomId)}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+            if (data && data.scheduled) {
+                meetingScheduleMeta = data;
+            }
+        })
+        .catch(() => {});
+}
+
+prefetchMeetingScheduleMeta();
+
+/**
+ * Build meeting details payload for sharing and copying
+ * @returns {{ title: string, url: string, text: string }}
+ */
+function buildMeetingShareDetails() {
+    const shareUrl =
+        meetingScheduleMeta?.scheduled && meetingScheduleMeta?.shortCode
+            ? `${window.location.origin}/m/${meetingScheduleMeta.shortCode}`
+            : getRoomURL();
+    const lines = ['You are invited to a YFM Webinar meeting.', ''];
+    if (meetingScheduleMeta?.scheduled) {
+        if (meetingScheduleMeta.title) {
+            lines.push(`Topic: ${meetingScheduleMeta.title}`);
+        }
+        const hostLabel = meetingScheduleMeta.hostName || myPeerName;
+        if (hostLabel) {
+            lines.push(`Host: ${hostLabel}`);
+        }
+        if (meetingScheduleMeta.formattedTime) {
+            lines.push(`Time: ${meetingScheduleMeta.formattedTime}`);
+        }
+        if (meetingScheduleMeta.durationMinutes) {
+            lines.push(`Duration: ${meetingScheduleMeta.durationMinutes} minutes`);
+        }
+        if (meetingScheduleMeta.description) {
+            lines.push(`Agenda: ${meetingScheduleMeta.description}`);
+        }
+    } else {
+        lines.push(`Room: ${roomId}`);
+        if (myPeerName) {
+            lines.push(`Host: ${myPeerName}`);
+        }
+    }
+    if (isRoomLocked && thisRoomPassword) {
+        lines.push(`Password: ${thisRoomPassword}`);
+    }
+    lines.push('', `Join Meeting: ${shareUrl}`);
+    return {
+        title: 'YFM Webinar',
+        url: shareUrl,
+        text: lines.join('\n'),
+    };
+}
+
+/**
+ * Copy room details and share them with navigator share if supported
  * https://developer.mozilla.org/en-US/docs/Web/API/Navigator/share
  */
 async function shareRoomUrl() {
+    const { title, text, url } = buildMeetingShareDetails();
     // navigator share
     if (navigator.share) {
         try {
-            // not add title and description to load metadata from url
-            const roomURL = getRoomURL();
-            await navigator.share({ url: roomURL });
+            await navigator.share({ title, text, url });
             userLog('toast', 'Room Shared successfully!');
         } catch (err) {
             /*
@@ -10079,7 +10174,7 @@ async function shareRoomUrl() {
  */
 function shareRoomMeetingURL(checkScreen = false) {
     playSound('newMessage');
-    const roomURL = getRoomURL();
+    const { url: roomURL } = buildMeetingShareDetails();
     Swal.fire({
         background: swBg,
         position: 'center',
@@ -10093,7 +10188,7 @@ function shareRoomMeetingURL(checkScreen = false) {
         showCancelButton: true,
         cancelButtonColor: 'red',
         denyButtonColor: '#7C35CA',
-        confirmButtonText: `Copy URL`,
+        confirmButtonText: `Copy Invitation`,
         denyButtonText: `Email invite`,
         cancelButtonText: `Close`,
         showClass: { popup: 'animate__animated animate__fadeInDown' },
@@ -10138,19 +10233,30 @@ function makeRoomPopupQR() {
 }
 
 /**
- * Copy Room URL to clipboard
+ * Copy Meeting details and URL to clipboard
  */
-function copyRoomURL() {
-    const roomURL = getRoomURL();
-    const tmpInput = document.createElement('input');
-    document.body.appendChild(tmpInput);
-    tmpInput.value = roomURL;
-    tmpInput.select();
-    tmpInput.setSelectionRange(0, 99999); // For mobile devices
-    navigator.clipboard.writeText(tmpInput.value);
-    console.log('Copied to clipboard Join Link ', roomURL);
-    document.body.removeChild(tmpInput);
-    userLog('toast', 'Meeting URL copied to clipboard 👍');
+async function copyRoomURL() {
+    const { text } = buildMeetingShareDetails();
+    try {
+        if (navigator.clipboard?.writeText && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const tmpInput = document.createElement('textarea');
+            tmpInput.value = text;
+            tmpInput.setAttribute('readonly', '');
+            tmpInput.style.position = 'fixed';
+            tmpInput.style.left = '-9999px';
+            document.body.appendChild(tmpInput);
+            tmpInput.select();
+            tmpInput.setSelectionRange(0, 99999);
+            document.execCommand('copy');
+            document.body.removeChild(tmpInput);
+        }
+        console.log('Copied to clipboard Meeting Details', text);
+        userLog('toast', 'Meeting details copied to clipboard 👍');
+    } catch (err) {
+        console.error('Copy meeting details failed', err);
+    }
 }
 
 /**
@@ -10189,17 +10295,30 @@ function shareRoomByEmail() {
         showClass: { popup: 'animate__animated animate__fadeInDown' },
         hideClass: { popup: 'animate__animated animate__fadeOutUp' },
         preConfirm: () => {
-            const roomURL = getRoomURL();
-            const newLine = '%0D%0A%0D%0A';
+            const { url: roomURL } = buildMeetingShareDetails();
             const selectedDateTime = document.getElementById('datetimePicker').value;
             if (!selectedDateTime) {
                 Swal.showValidationMessage(translateDialogText('Choose a meeting date and time'));
                 return false;
             }
-            const roomPassword = isRoomLocked && thisRoomPassword ? 'Password: ' + thisRoomPassword + newLine : '';
+            const lines = ['You are invited to a YFM Webinar meeting.', ''];
+            if (meetingScheduleMeta?.scheduled && meetingScheduleMeta.title) {
+                lines.push(`Topic: ${meetingScheduleMeta.title}`);
+            } else {
+                lines.push(`Room: ${roomId}`);
+            }
+            const hostLabel = meetingScheduleMeta?.hostName || myPeerName;
+            if (hostLabel) {
+                lines.push(`Host: ${hostLabel}`);
+            }
+            lines.push(`DateTime: ${selectedDateTime}`);
+            if (isRoomLocked && thisRoomPassword) {
+                lines.push(`Password: ${thisRoomPassword}`);
+            }
+            lines.push('', `Click to join: ${roomURL}`);
             const email = '';
-            const emailSubject = `Please join our MiroTalk P2P Video Chat Meeting`;
-            const emailBody = `The meeting is scheduled at: ${newLine} DateTime: ${selectedDateTime} ${newLine}${roomPassword}Click to join: ${roomURL} ${newLine}`;
+            const emailSubject = encodeURIComponent('YFM Webinar - Meeting Invitation');
+            const emailBody = encodeURIComponent(lines.join('\n'));
             document.location = 'mailto:' + email + '?subject=' + emailSubject + '&body=' + emailBody;
         },
     });
@@ -10870,8 +10989,19 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
                 await videoSenders[0].replaceTrack(cameraTrack);
                 console.log('REPLACE CAMERA TRACK TO', { peer_id, peer_name, cameraTrack });
             } else {
-                pc.addTrack(cameraTrack, localVideoMediaStream);
+                const recvVideoTransceiver =
+                    typeof pc.getTransceivers === 'function'
+                        ? pc
+                              .getTransceivers()
+                              .find((t) => t.receiver?.track?.kind === 'video' && !t.sender?.track)
+                        : null;
                 await handleRtcOffer(peer_id);
+                if (recvVideoTransceiver) {
+                    await recvVideoTransceiver.sender.replaceTrack(cameraTrack);
+                    recvVideoTransceiver.direction = 'sendrecv';
+                } else {
+                    pc.addTrack(cameraTrack, localVideoMediaStream);
+                }
                 console.log('ADD CAMERA TRACK TO', { peer_id, peer_name, cameraTrack });
             }
         } else {
@@ -10891,15 +11021,15 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
                 await videoSenders[1].replaceTrack(screenTrack);
                 console.log('REPLACE SCREEN TRACK TO', { peer_id, peer_name, screenTrack });
             } else {
-                pc.addTrack(screenTrack, localScreenMediaStream);
                 await handleRtcOffer(peer_id);
+                pc.addTrack(screenTrack, localScreenMediaStream);
                 console.log('ADD SCREEN TRACK TO', { peer_id, peer_name, screenTrack });
             }
         } else {
             if (videoSenders.length >= 2) {
                 try {
-                    pc.removeTrack(videoSenders[1]);
                     await handleRtcOffer(peer_id);
+                    pc.removeTrack(videoSenders[1]);
                     console.log('REMOVE SCREEN SENDER FROM', { peer_id, peer_name });
                 } catch (e) {
                     console.warn('REMOVE SCREEN SENDER FAILED', e);
@@ -10913,8 +11043,19 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
                 await audioSender.replaceTrack(audioTrack);
                 console.log('REPLACE AUDIO TRACK TO', { peer_id, peer_name, audioTrack });
             } else {
-                pc.addTrack(audioTrack, audioStream || new MediaStream([audioTrack]));
+                const recvAudioTransceiver =
+                    typeof pc.getTransceivers === 'function'
+                        ? pc
+                              .getTransceivers()
+                              .find((t) => t.receiver?.track?.kind === 'audio' && !t.sender?.track)
+                        : null;
                 await handleRtcOffer(peer_id);
+                if (recvAudioTransceiver) {
+                    await recvAudioTransceiver.sender.replaceTrack(audioTrack);
+                    recvAudioTransceiver.direction = 'sendrecv';
+                } else {
+                    pc.addTrack(audioTrack, audioStream || new MediaStream([audioTrack]));
+                }
                 console.log('ADD AUDIO TRACK TO', { peer_id, peer_name, audioTrack });
             }
         }

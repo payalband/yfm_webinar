@@ -1600,7 +1600,12 @@ io.sockets.on('connect', async (socket) => {
             case 'checkPeerName':
                 log.debug('Check if peer name exists', { peer_name: peer_name, room_id: room_id });
                 for (let id in peers[room_id]) {
-                    if (peer_id != id && peers[room_id][id]['peer_name'] == peer_name) {
+                    if (
+                        peer_id != id &&
+                        !roomMetaKeys.has(id) &&
+                        sockets[id]?.connected &&
+                        peers[room_id][id]?.['peer_name'] == peer_name
+                    ) {
                         log.debug('Peer name found', { peer_name: peer_name, room_id: room_id });
                         cb(true);
                         break;
@@ -3450,8 +3455,13 @@ io.sockets.on('connect', async (socket) => {
      */
     async function addPeerTo(channel) {
         for (let id in channels[channel]) {
+            const existingSocket = channels[channel][id];
+            if (!existingSocket?.connected) {
+                log.warn('Skipping stale disconnected peer in addPeerTo', { channel, id });
+                continue;
+            }
             // offer false
-            await channels[channel][id].emit('addPeer', {
+            await existingSocket.emit('addPeer', {
                 peer_id: socket.id,
                 peers: peers[channel],
                 should_create_offer: false,
