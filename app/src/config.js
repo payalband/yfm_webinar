@@ -343,13 +343,12 @@ module.exports = {
             joinLastLabel: 'Your recent room:',
         },
         og: {
-            type: 'app-webrtc',
+            type: 'website',
             siteName: 'YFM Webinar',
-            title: 'YFM Webinar - WebRTC Video Calls & Meetings',
-            description:
-                'YFM Webinar is a self-hosted WebRTC video calling and meeting platform. Create fast peer-to-peer video calls with screen sharing, chat, whiteboard and collaboration directly in the browser.',
-            image: 'https://p2p.mirotalk.com/images/preview.png',
-            url: 'https://p2p.mirotalk.com',
+            title: 'YFM Webinar',
+            description: '',
+            image: '/images/yfm-preview.png',
+            url: '',
         },
         site: {
             shortcutIcon: '../images/yfm-favicon.png',
