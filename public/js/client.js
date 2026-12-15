@@ -1724,6 +1724,7 @@ function handleServerInfo(config) {
         setPeerAvatarImgName('myVideoAvatarImage', myPeerName, myPeerAvatar);
         setPeerAvatarImgName('myProfileAvatar', myPeerName, myPeerAvatar);
         setPeerChatAvatarImgName('right', myPeerName, myPeerAvatar);
+        emitMyPeerProfile();
     }
 
     // Peer identified if presenter or not then....
@@ -3154,8 +3155,8 @@ async function handleOnIceCandidate(peer_id) {
  */
 async function handleOnTrack(peer_id, peers) {
     peerConnections[peer_id].ontrack = (event) => {
-        if (!event.streams?.[0]) {
-            console.warn('[ON TRACK] No streams found', event);
+        if (!event.track) {
+            console.warn('[ON TRACK] No track found', event);
             return;
         }
 
@@ -3167,7 +3168,7 @@ async function handleOnTrack(peer_id, peers) {
 
         const peerInfo = allPeers?.[peer_id] || peers?.[peer_id] || {};
         const peer_name = peerInfo.peer_name || 'Unknown';
-        const inbound = event.streams[0];
+        const inbound = event.streams?.[0] || new MediaStream([event.track]);
 
         // Helper to load or attach stream
         const handleStream = (elementId, streamType) => {
@@ -10987,6 +10988,9 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
         if (cameraTrack) {
             if (videoSenders.length >= 1) {
                 await videoSenders[0].replaceTrack(cameraTrack);
+                if (typeof videoSenders[0].setStreams === 'function' && localVideoMediaStream) {
+                    videoSenders[0].setStreams(localVideoMediaStream);
+                }
                 console.log('REPLACE CAMERA TRACK TO', { peer_id, peer_name, cameraTrack });
             } else {
                 const recvVideoTransceiver =
@@ -10998,6 +11002,9 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
                 await handleRtcOffer(peer_id);
                 if (recvVideoTransceiver) {
                     await recvVideoTransceiver.sender.replaceTrack(cameraTrack);
+                    if (typeof recvVideoTransceiver.sender.setStreams === 'function' && localVideoMediaStream) {
+                        recvVideoTransceiver.sender.setStreams(localVideoMediaStream);
+                    }
                     recvVideoTransceiver.direction = 'sendrecv';
                 } else {
                     pc.addTrack(cameraTrack, localVideoMediaStream);
@@ -11041,6 +11048,9 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
         if (audioTrack) {
             if (audioSender) {
                 await audioSender.replaceTrack(audioTrack);
+                if (typeof audioSender.setStreams === 'function' && audioStream) {
+                    audioSender.setStreams(audioStream);
+                }
                 console.log('REPLACE AUDIO TRACK TO', { peer_id, peer_name, audioTrack });
             } else {
                 const recvAudioTransceiver =
@@ -11052,6 +11062,9 @@ async function refreshMyStreamToPeers(stream, localAudioTrackChange = false) {
                 await handleRtcOffer(peer_id);
                 if (recvAudioTransceiver) {
                     await recvAudioTransceiver.sender.replaceTrack(audioTrack);
+                    if (typeof recvAudioTransceiver.sender.setStreams === 'function' && audioStream) {
+                        recvAudioTransceiver.sender.setStreams(audioStream);
+                    }
                     recvAudioTransceiver.direction = 'sendrecv';
                 } else {
                     pc.addTrack(audioTrack, audioStream || new MediaStream([audioTrack]));
@@ -14662,7 +14675,14 @@ function updateMyAvatarResetButtonVisibility() {
 function handlePeerName(config) {
     const peer_id = config.peer_id;
     const peer_name = filterXSS(config.peer_name);
-    const peer_avatar = filterXSS(config.peer_avatar);
+    const rawAvatar = typeof config.peer_avatar === 'string' ? filterXSS(config.peer_avatar) : '';
+    const existingAvatar = allPeers?.[peer_id]?.peer_avatar || '';
+    const peer_avatar =
+        rawAvatar && isValidAvatarURL(rawAvatar)
+            ? rawAvatar
+            : existingAvatar && isValidAvatarURL(existingAvatar)
+              ? existingAvatar
+              : '';
 
     // Keep the latest profile in memory so late DOM creation still uses updated data.
     if (allPeers && allPeers[peer_id]) {
@@ -14827,6 +14847,11 @@ function setMyVideoStatus(status) {
 function handlePeerStatus(config) {
     //
     const { peer_id, peer_name, element, status, extras } = config;
+
+    if (allPeers && allPeers[peer_id]) {
+        if (element === 'video') allPeers[peer_id]['peer_video_status'] = !!status;
+        if (element === 'audio') allPeers[peer_id]['peer_audio_status'] = !!status;
+    }
 
     switch (element) {
         case 'video':

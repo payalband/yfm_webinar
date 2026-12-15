@@ -12,7 +12,7 @@ const PORT = 3097;
 const BASE = `http://127.0.0.1:${PORT}`;
 const SERVER = path.join(__dirname, '..', 'app', 'src', 'server.js');
 
-const HOST_USER = 'rejoinadmin';
+const HOST_USER = 'admin';
 const HOST_PASS = 'RejoinSecret!2026';
 
 function sleep(ms) {
@@ -215,16 +215,18 @@ describe('Leave and Rejoin Room Synchronization', function () {
             const gAdd2 = await guestSeesHost2;
             hJoin2.info.peers_count.should.equal(2);
             hJoin2.info.peer_role.should.equal('host');
+            hJoin2.info.peer_avatar.should.equal('/images/yfm-host-avatar.png');
             hJoin2.addPeers.length.should.equal(1);
             hJoin2.addPeers[0].peer_id.should.equal(guest.id);
             gAdd2.peer_id.should.equal(host.id);
+            gAdd2.peers[host.id].peer_avatar.should.equal('/images/yfm-host-avatar.png');
         } finally {
             host?.close();
             guest?.close();
         }
     });
 
-    it('creates remote peer tiles upfront and attaches offer handler before data channels in client.js', () => {
+    it('creates remote peer tiles upfront, attaches offer handler before data channels, and preserves host video/avatar in client.js', () => {
         const clientSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'client.js'), 'utf-8');
         const addPeerStart = clientSource.indexOf('async function handleAddPeer(config)');
         const addPeerEnd = clientSource.indexOf('function emitMyPeerProfile()');
@@ -235,5 +237,18 @@ describe('Leave and Rejoin Room Synchronization', function () {
         );
         addPeerBody.should.containEql("if (!getId(`${peer_id}___video`))");
         addPeerBody.should.containEql("await loadRemoteMediaStream(new MediaStream(), peers, peer_id, 'video')");
+
+        clientSource.should.containEql('const inbound = event.streams?.[0] || new MediaStream([event.track]);');
+        clientSource.should.containEql("if (element === 'video') allPeers[peer_id]['peer_video_status'] = !!status;");
+
+        const serverInfoStart = clientSource.indexOf('function handleServerInfo(config)');
+        const serverInfoEnd = clientSource.indexOf('function handleUnauthorized()');
+        const serverInfoBody = clientSource.slice(serverInfoStart, serverInfoEnd);
+        serverInfoBody.should.containEql('emitMyPeerProfile();');
+
+        const peerNameStart = clientSource.indexOf('function handlePeerName(config)');
+        const peerNameEnd = clientSource.indexOf('async function emitPeerStatus(');
+        const peerNameBody = clientSource.slice(peerNameStart, peerNameEnd);
+        peerNameBody.should.containEql('existingAvatar && isValidAvatarURL(existingAvatar)');
     });
 });
